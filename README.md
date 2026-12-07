@@ -156,18 +156,47 @@ curl -X POST http://localhost:8000/session/close \
 
 The direct API endpoints require these proxy headers. The browser UI supplies them through the same-origin Next.js proxy.
 
+## Bring your own model key
+
+Generate a Fernet key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+Set it as `HARVIE_ENCRYPTION_KEY` in the backend `.env` and restart the API. The
+backend creates the necessary PostgreSQL tables at startup. Keep this secret
+stable; a replacement cannot decrypt existing keys. If it's lost, users can
+remove or replace their saved keys. App defaults don't require this secret.
+
+Open **Settings → API Keys**, choose a provider, paste a key, and select **Test
+connection** or **Save**. You can test before saving or test the stored key with
+an empty input. Automatic routing prefers a saved Groq key for the primary
+model and a saved Gemini key when Gemini acts as fallback. Choose **Use for chat**
+to explicitly select a saved provider for chat and background model calls.
+Harvie reports personal-key errors without switching credentials. Removing
+a selected key restores automatic routing.
+
+For **Custom provider**, set `HARVIE_CUSTOM_LLM_BASE_URLS` on the backend to a
+comma-separated list of trusted HTTPS OpenAI-compatible base URLs. The user
+chooses one and supplies a model ID with tool-calling support. Model requests
+and their conversation context go to that endpoint, so only allow endpoints
+you trust. Tests send one short completion and may count toward provider usage.
+
+The side-page order and placement are in `frontend/src/lib/side-navigation.ts`.
+
 ## Run Tests
 
-With the project virtual environment activated:
+With the project virtual environment activated and a disposable local PostgreSQL
+database created (for example `createdb harvie_test`):
 
 ```bash
-python -m pytest tests/ -v
+PYTHON_DOTENV_DISABLED=1 DATABASE_URL=postgresql://localhost:5432/harvie_test \
+  HARVIE_API_PROXY_SECRET=test-secret python -m pytest tests/ -v
 ```
 
 The suite covers the Jev gate (fallback, parsing, tool subsetting), feed and
 pending-action stores, the durable task queue, API authentication and identity
-scoping, preference learning rules, and the learning dedup guard. Tests use a
-real local PostgreSQL; start it first.
+scoping, encrypted BYOK and provider error handling, preference learning rules,
+and the learning dedup guard. The command keeps development `.env` credentials
+and tracing settings out of the test process.
+
+Frontend checks: `cd frontend && npm test && npm run lint && npm run typecheck`.
 
 #kill the api- lsof -ti :8000 | xargs kill
 

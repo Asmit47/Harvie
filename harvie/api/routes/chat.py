@@ -1,12 +1,13 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
-from typing import Any, List, Optional
+from typing import Any, List, Optional, cast
 import json
 import logging
 import time
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from langchain_core.messages import SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langsmith import trace, traceable
 
 from harvie.api.routes.profile import ProfileResponse, profile_response
@@ -14,7 +15,9 @@ from harvie.api.routes.session import SessionDetail, create_session, get_session
 from harvie.core.graph import compiled_graph
 from harvie.core.identity import get_request_user_id
 from harvie.core.jev import gate_turn
+from harvie.core.llm_providers import ProviderKeyError
 from harvie.core.onboarding import WELCOME_SESSION_ID, completion_update, initial_state, normalize_onboarding_stage, plan_reply
+from harvie.core.state import HarvieState
 from harvie.core.tracing import annotate_current_run, build_run_config
 from harvie.core.turns import assistant_turn, user_turn
 from harvie.integrations.catalog import CONNECTORS, Toolkit, connection_card
@@ -151,14 +154,16 @@ def extract_connection_request(result: dict, tool_results: List[str]) -> Connect
             continue
 
         error = payload.get("error") if isinstance(payload, dict) else None
-        toolkit = error.get("toolkit") if isinstance(error, dict) else None
+        if not isinstance(error, dict):
+            continue
+        toolkit = error.get("toolkit")
         if toolkit == "calendar":
             toolkit = "googlecalendar"
         if not isinstance(toolkit, str) or toolkit not in CONNECTORS or error.get("type") != "ConnectionRequiredError":
             continue
         return ConnectionRequestDTO(
             toolkit=toolkit,
-            label=CONNECTORS[toolkit]["label"],
+            label=cast(str, CONNECTORS[toolkit]["label"]),
             authorization_url=error.get("authorization_url"),
         )
     return None
@@ -523,15 +528,16 @@ def _chat_locked(request: ChatRequest) -> ChatResponse:
                 return _chat_response(session_id, request, replies)
 
         try:
-            snapshot = compiled_graph.get_state(get_thread_config(session_id))
+            thread_config = cast(RunnableConfig, get_thread_config(session_id))
+            snapshot = compiled_graph.get_state(thread_config)
             resume = previous and state.get("chat_request_id") == request_id and snapshot.next
-            graph_input = {"user_input": request.message, "chat_request_id": request_id}
+            graph_input: HarvieState = {"user_input": request.message, "chat_request_id": request_id}
             if decision:
                 graph_input["jev_decision"] = decision
             result = compiled_graph.invoke(
                 None if resume else graph_input,
                 config=build_run_config(
-                    get_thread_config(session_id)["configurable"]["thread_id"],
+                    thread_config["configurable"]["thread_id"],
                     lane="chat",
                     user_id=get_request_user_id() or "",
                     session_id=session_id,
@@ -539,6 +545,8 @@ def _chat_locked(request: ChatRequest) -> ChatResponse:
                     jev_decision=decision,
                 ),
             )
+        except ProviderKeyError:
+            raise
         except Exception as exc:
             logger.exception("Could not generate a chat reply")
             raise HTTPException(status_code=503, detail="Harvie couldn't reply just now. Your message is saved; try again.") from exc

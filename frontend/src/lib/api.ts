@@ -44,6 +44,33 @@ export interface DirectoryResponse {
   popular: string[];
 }
 
+export interface ConnectedApps {
+  toolkits: string[];
+  expired: string[];
+}
+
+export type KeyProbeStatus = 'valid' | 'invalid_key' | 'quota_exceeded' | 'error';
+export type KeyStatus = KeyProbeStatus | 'untested' | 'app_default' | 'not_configured';
+
+export interface ApiKeySummary {
+  provider: string;
+  masked_preview: string | null;
+  updated_at: string | null;
+  status: KeyStatus;
+}
+
+export interface KeyInput {
+  key: string;
+  model?: string;
+  base_url?: string;
+}
+
+export interface ProviderOptions {
+  providers: Record<string, string>;
+  selected_provider: string | null;
+  custom_base_urls: string[];
+}
+
 export type OnboardingStage = 'name' | 'connections' | 'complete';
 
 export interface ConnectionCardData {
@@ -355,6 +382,11 @@ export const api = {
     return readResponse(res, 'Could not mark everything read');
   },
 
+  async dismissNotice(id: string): Promise<void> {
+    const res = await fetch(`${API_BASE_URL}/feed/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) throw new ApiError('Could not dismiss this notice', res.status);
+  },
+
   async getPendingActions(): Promise<PendingAction[]> {
     const res = await fetch(`${API_BASE_URL}/pending-actions`);
     return readResponse(res, 'Could not load pending actions');
@@ -409,7 +441,7 @@ export const api = {
     return readResponse(res, 'Could not load apps');
   },
 
-  async getConnectedApps(): Promise<{ toolkits: string[] }> {
+  async getConnectedApps(): Promise<ConnectedApps> {
     const res = await fetch(`${API_BASE_URL}/integrations/connected`);
     return readResponse(res, 'Could not load your connections');
   },
@@ -435,6 +467,45 @@ export const api = {
       body: JSON.stringify({ toolkit }),
     });
     return readResponse(res, 'Could not start this connection');
+  },
+
+  async getApiKeys(): Promise<ApiKeySummary[]> {
+    return readResponse(await fetch(`${API_BASE_URL}/settings/api-keys`, { cache: 'no-store' }), 'Could not load API keys');
+  },
+
+  async getProviderOptions(): Promise<ProviderOptions> {
+    return readResponse(await fetch(`${API_BASE_URL}/settings/llm`, { cache: 'no-store' }), 'Could not load model providers');
+  },
+
+  async selectProvider(provider: string | null): Promise<{ provider: string | null }> {
+    const res = await fetch(`${API_BASE_URL}/settings/llm`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider }),
+    });
+    return readResponse(res, 'Could not update your model provider');
+  },
+
+  async saveApiKey(provider: string, input: KeyInput): Promise<ApiKeySummary> {
+    const res = await fetch(`${API_BASE_URL}/settings/api-keys/${encodeURIComponent(provider)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return readResponse(res, 'Could not save your API key');
+  },
+
+  async removeApiKey(provider: string): Promise<ApiKeySummary> {
+    const res = await fetch(`${API_BASE_URL}/settings/api-keys/${encodeURIComponent(provider)}`, { method: 'DELETE' });
+    return readResponse(res, 'Could not remove your API key');
+  },
+
+  async testApiKey(provider: string, input?: KeyInput): Promise<{ provider: string; status: KeyProbeStatus }> {
+    const res = await fetch(`${API_BASE_URL}/settings/api-keys/${encodeURIComponent(provider)}/test`, {
+      method: 'POST',
+      ...(input && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+    });
+    return readResponse(res, 'Could not test your API key');
   },
 
   async closeSession(sessionId: string): Promise<{ status: string; summary?: string }> {

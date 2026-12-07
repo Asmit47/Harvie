@@ -8,9 +8,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from harvie.api.routes import chat, feed, greeting, health, integrations, memory, open_loops, session, tasks
+from harvie.api.routes import api_keys, chat, feed, greeting, health, integrations, memory, open_loops, session, tasks
 from harvie.core.config import settings
 from harvie.core.identity import reset_request_user_id, set_request_user_id
+from harvie.core.llm_providers import ProviderKeyError
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -49,6 +50,11 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Harvie API", version="0.1.0", lifespan=lifespan)
+
+
+@app.exception_handler(ProviderKeyError)
+async def provider_key_error(_request: Request, exc: ProviderKeyError):
+    return JSONResponse({"detail": str(exc), "status": exc.status}, status_code=503)
 
 
 @app.middleware("http")
@@ -94,6 +100,7 @@ app.include_router(open_loops.router)
 app.include_router(integrations.router)
 app.include_router(feed.router)
 app.include_router(tasks.router)
+app.include_router(api_keys.router)
 
 
 if __name__ == "__main__":

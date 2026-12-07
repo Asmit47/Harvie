@@ -6,10 +6,9 @@ import { ConversationPanel, type OutboundMessage } from '@/components/conversati
 import { HarvieCommandBar } from '@/components/harvie-command-bar';
 import { NucleusShell } from './nucleus-shell';
 import { HarvieSidebar } from '@/components/harvie-sidebar';
-import { FollowupsPanel } from '@/components/followups-panel';
-import { FeedPanel } from '@/components/feed-panel';
+import { SidePage } from '@/components/side-page';
 import { api, ApiError, type MessageChoice, type SessionDetail, type WorkspaceResponse } from '@/lib/api';
-import { ConnectionsPanel } from '@/components/connections-panel';
+import { SIDE_LINKS, type SideView } from '@/lib/side-navigation';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 
 type QueuedSend = {
@@ -24,9 +23,7 @@ type QueuedSend = {
 export function HarvieDashboard({ userId }: { userId: string }) {
   const queryClient = useQueryClient();
   const [conversationNotice, setConversationNotice] = useState<string | null>(null);
-  const [showConnections, setShowConnections] = useState(false);
-  const [showFollowups, setShowFollowups] = useState(false);
-  const [showFeed, setShowFeed] = useState(false);
+  const [view, setView] = useState<SideView>('chat');
   const [pendingMessage, setPendingMessage] = useState<string | null>(null);
   const [failedSend, setFailedSend] = useState<{ message: string; sessionId: string; requestId: string; choice?: MessageChoice } | null>(null);
   const [queue, setQueue] = useState<QueuedSend[]>([]);
@@ -109,7 +106,9 @@ export function HarvieDashboard({ userId }: { userId: string }) {
         )));
       setFailedSend((current) => current?.requestId === variables.requestId ? null : current);
       void queryClient.invalidateQueries({ queryKey: ['sessions', userId] });
-      void queryClient.invalidateQueries({ queryKey: ['feed-unread'] });
+      void queryClient.invalidateQueries({ queryKey: ['feed-unread', userId] });
+      void queryClient.invalidateQueries({ queryKey: ['feed', userId] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userId] });
     },
     onError: async (error, variables) => {
       syncQueue(queueRef.current.map((item) => item.localId === variables.localId ? { ...item, status: 'failed' } : item));
@@ -196,19 +195,25 @@ export function HarvieDashboard({ userId }: { userId: string }) {
   } : null;
   const retryableSend = failedSend ?? interruptedSend;
   const placeholder = session?.onboarding_stage === 'name' ? 'Your name, or ask me anything' : 'What are we working on?';
+  const side = SIDE_LINKS.find((entry) => entry.id === view);
+  const SideContent = side?.page;
 
   return (
     <main className="harvie-workspace">
       <HarvieSidebar
-        activeView={showFeed ? 'feed' : showFollowups ? 'followups' : showConnections ? 'connections' : 'chat'}
-        onNewChat={() => { if (showConnections) { setShowConnections(false); return; } void createNewChat(); }}
-        onConnectionsClick={() => { setShowFollowups(false); setShowFeed(false); setShowConnections(true); }}
-        onFollowupsClick={() => { setShowConnections(false); setShowFeed(false); setShowFollowups(true); }}
-        onFeedClick={() => { setShowConnections(false); setShowFollowups(false); setShowFeed(true); }}
+        userId={userId}
+        activeView={view}
+        onNavigate={(next) => {
+          if (next === 'chat' && view === 'chat') void createNewChat();
+          setView(next);
+        }}
       />
-      {showFollowups && <FollowupsPanel userId={userId} onClose={() => setShowFollowups(false)} />}
-      {showFeed && <FeedPanel userId={userId} onClose={() => setShowFeed(false)} />}
-      {showConnections ? <ConnectionsPanel userId={userId} onClose={() => setShowConnections(false)} /> : <>
+      {side && SideContent && (
+        <SidePage key={side.id} title={side.title} description={side.description ?? ''} area={side.placement === 'settings' ? 'Settings' : 'Workspace'} icon={side.icon} onBack={() => setView('chat')}>
+          <SideContent userId={userId} />
+        </SidePage>
+      )}
+      <div className={SideContent ? 'hidden' : 'contents'}>
       <ConversationPanel
         userId={userId}
         session={session}
@@ -239,7 +244,7 @@ export function HarvieDashboard({ userId }: { userId: string }) {
         onSend={sendMessage}
         placeholder={placeholder}
       />
-      </>}
+      </div>
     </main>
   );
 }

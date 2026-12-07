@@ -5,7 +5,7 @@ import logging
 from typing import Generator
 
 from psycopg import Connection
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
 from harvie.core.config import settings
@@ -13,7 +13,7 @@ from harvie.core.config import settings
 logger = logging.getLogger(__name__)
 
 # Pool initialized with open=False so no connections or worker threads leak at import time
-pool = ConnectionPool(
+pool: ConnectionPool[Connection[DictRow]] = ConnectionPool(
     conninfo=settings.NORMALIZED_DATABASE_URL,
     min_size=1,
     max_size=10,
@@ -49,7 +49,7 @@ def is_pool_open() -> bool:
 
 
 @contextmanager
-def get_db_connection() -> Generator[Connection, None, None]:
+def get_db_connection() -> Generator[Connection[DictRow], None, None]:
     """Yield a connection from the pool, ensuring the pool is open."""
     open_pool()
     with pool.connection() as conn:
@@ -113,6 +113,23 @@ def init_db(conninfo: str | None = None) -> None:
                 ALTER TABLE persona_profiles
                     ADD COLUMN IF NOT EXISTS onboarding_step SMALLINT NOT NULL DEFAULT 0;
 
+                CREATE TABLE IF NOT EXISTS user_llm_keys (
+                    user_id VARCHAR(128) NOT NULL,
+                    provider VARCHAR(32) NOT NULL,
+                    ciphertext BYTEA NOT NULL,
+                    masked_preview VARCHAR(32) NOT NULL,
+                    status VARCHAR(32) NOT NULL DEFAULT 'untested',
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (user_id, provider)
+                );
+
+                CREATE TABLE IF NOT EXISTS user_llm_preferences (
+                    user_id VARCHAR(128) PRIMARY KEY,
+                    provider VARCHAR(32) NOT NULL,
+                    FOREIGN KEY (user_id, provider)
+                        REFERENCES user_llm_keys (user_id, provider) ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS event_snapshots (
                     id VARCHAR(64) PRIMARY KEY,
                     user_id VARCHAR(128) NOT NULL,
@@ -157,6 +174,7 @@ def init_db(conninfo: str | None = None) -> None:
                     read_at TEXT,
                     created_at TEXT NOT NULL
                 );
+                ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS dismissed_at TEXT;
                 CREATE INDEX IF NOT EXISTS idx_feed_user ON feed_items(user_id, read_at, created_at);
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_feed_dedup
                     ON feed_items(user_id, dedup_key) WHERE dedup_key IS NOT NULL;

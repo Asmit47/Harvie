@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import List
+from typing import List, cast
 
 from harvie.core.config import settings
 from harvie.integrations.catalog import CONNECTORS, Toolkit
@@ -52,6 +52,7 @@ class DirectoryResponse(BaseModel):
 
 class ConnectedResponse(BaseModel):
     toolkits: List[str]
+    expired: List[str]
 
 
 def _require_known(toolkit: str) -> None:
@@ -73,14 +74,14 @@ def get_integrations() -> IntegrationsResponse:
     integrations = [
         IntegrationDTO(
             id=slug,
-            name=meta["label"],
+            name=cast(str, meta["label"]),
             type="Tool",
             status=_connection_status(slug),
             icon=slug,
-            description=meta["description"],
-            toolkit=slug,
-            category=meta["category"],
-            category_label=meta["category_label"],
+            description=cast(str, meta["description"]),
+            toolkit=cast(Toolkit, slug),
+            category=cast(str, meta["category"]),
+            category_label=cast(str, meta["category_label"]),
         )
         for slug, meta in CONNECTORS.items()
     ]
@@ -95,11 +96,12 @@ def integration_directory() -> dict:
 
 @router.get("/integrations/connected", response_model=ConnectedResponse)
 def connected_integrations() -> dict:
-    """Apps the signed-in user has already connected."""
+    """Active and expired connections belonging to the signed-in user."""
     if not settings.COMPOSIO_API_KEY:
-        return {"toolkits": []}
+        return {"toolkits": [], "expired": []}
     try:
-        return {"toolkits": session_manager.connected_toolkits()}
+        active = session_manager.connected_toolkits()
+        return {"toolkits": active, "expired": sorted(set(session_manager.expired_toolkits()) - set(active))}
     except IntegrationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

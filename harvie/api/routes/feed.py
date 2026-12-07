@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from harvie.core.identity import get_request_user_id
-from harvie.memory.feed import list_feed, mark_all_read, mark_read, unread_count
+from harvie.memory.feed import dismiss_feed_item, get_feed_item, list_feed, mark_all_read, mark_read, unread_count
 from harvie.memory.pending_actions import (
     decide_pending_action,
     execute_approved,
@@ -108,8 +108,8 @@ def get_feed(include_read: bool = False, limit: int = 30) -> FeedResponse:
 @router.post("/feed/{item_id}/read", response_model=FeedItemDTO)
 def read_feed_item(item_id: str) -> FeedItemDTO:
     user_id = _require_user_id()
-    row = mark_read(user_id, item_id)
-    if not row:
+    row = mark_read(user_id, item_id) or get_feed_item(user_id, item_id)
+    if not row or row.get("dismissed_at"):
         raise HTTPException(status_code=404, detail="Feed item not found.")
     return FeedItemDTO.from_row(row)
 
@@ -120,10 +120,15 @@ def read_all_feed() -> dict:
     return {"marked_read": mark_all_read(user_id)}
 
 
+@router.delete("/feed/{item_id}", status_code=204)
+def dismiss_notice(item_id: str) -> None:
+    dismiss_feed_item(_require_user_id(), item_id)
+
+
 @router.get("/pending-actions", response_model=list[PendingActionDTO])
 def get_pending_actions(status: str = "pending", limit: int = 20) -> list[PendingActionDTO]:
     user_id = _require_user_id()
-    rows = list_pending_actions(user_id, status=status or None, limit=limit)
+    rows = list_pending_actions(user_id, status=status, limit=limit)
     return [PendingActionDTO.from_row(row) for row in rows]
 
 
@@ -143,6 +148,8 @@ def approve_pending_action(action_id: str) -> PendingActionDTO:
         raise HTTPException(status_code=502, detail="The action ran but the service reported an error.") from exc
     updated = decide_pending_action(user_id, action_id, "approved")
     updated = update_pending_action(user_id, action_id, result=str(result)[:8000]) or updated
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Action not found.")
     return PendingActionDTO.from_row(updated)
 
 

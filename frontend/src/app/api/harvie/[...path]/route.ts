@@ -41,9 +41,12 @@ async function forward(request: Request, context: { params: Promise<{ path: stri
     cache: 'no-store',
   });
 
+  const responseHeaders = new Headers({ 'content-type': response.headers.get('content-type') || 'application/json' });
+  const cacheControl = response.headers.get('cache-control');
+  if (cacheControl) responseHeaders.set('cache-control', cacheControl);
   return new Response(response.body, {
     status: response.status,
-    headers: { 'content-type': response.headers.get('content-type') || 'application/json' },
+    headers: responseHeaders,
   });
 }
 

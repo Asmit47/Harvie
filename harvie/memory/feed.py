@@ -62,7 +62,7 @@ def create_feed_item(
 
 
 def list_feed(user_id: str, *, include_read: bool = False, limit: int = 30) -> list[dict]:
-    query = "SELECT * FROM feed_items WHERE user_id = %s"
+    query = "SELECT * FROM feed_items WHERE user_id = %s AND dismissed_at IS NULL"
     if not include_read:
         query += " AND read_at IS NULL"
     query += " ORDER BY created_at DESC LIMIT %s"
@@ -75,7 +75,10 @@ def list_feed(user_id: str, *, include_read: bool = False, limit: int = 30) -> l
 def unread_count(user_id: str) -> int:
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) AS count FROM feed_items WHERE user_id = %s AND read_at IS NULL", (user_id,))
+            cur.execute(
+                "SELECT COUNT(*) AS count FROM feed_items WHERE user_id = %s AND read_at IS NULL AND dismissed_at IS NULL",
+                (user_id,),
+            )
             row = cur.fetchone()
             return int(row["count"]) if row else 0
 
@@ -84,7 +87,8 @@ def mark_read(user_id: str, item_id: str) -> dict | None:
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE feed_items SET read_at = %s WHERE id = %s AND user_id = %s AND read_at IS NULL RETURNING *",
+                "UPDATE feed_items SET read_at = %s "
+                "WHERE id = %s AND user_id = %s AND read_at IS NULL AND dismissed_at IS NULL RETURNING *",
                 (_now(), item_id, user_id),
             )
             row = cur.fetchone()
@@ -95,10 +99,18 @@ def mark_all_read(user_id: str) -> int:
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE feed_items SET read_at = %s WHERE user_id = %s AND read_at IS NULL",
+                "UPDATE feed_items SET read_at = %s WHERE user_id = %s AND read_at IS NULL AND dismissed_at IS NULL",
                 (_now(), user_id),
             )
             return cur.rowcount
+
+
+def dismiss_feed_item(user_id: str, item_id: str) -> None:
+    with get_db_connection() as conn:
+        conn.execute(
+            "UPDATE feed_items SET dismissed_at = %s WHERE id = %s AND user_id = %s AND dismissed_at IS NULL",
+            (_now(), item_id, user_id),
+        )
 
 
 def get_feed_item(user_id: str, item_id: str) -> dict | None:

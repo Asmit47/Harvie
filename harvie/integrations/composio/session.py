@@ -187,6 +187,23 @@ class ComposioSessionManager:
             raise self._map_exception(exc) from exc
         return slugs
 
+    def expired_toolkits(self, user_id: str | None = None) -> list[str]:
+        """Only report explicit expiry; inactive or unfinished flows aren't expired."""
+        uid = self._resolve_user_id(user_id)
+        try:
+            accounts = self.initialize().client.connected_accounts
+            cursor = None
+            expired: set[str] = set()
+            for _ in range(20):
+                page = accounts.list(user_ids=[uid], statuses=["EXPIRED"], cursor=cursor)
+                expired.update(item.toolkit.slug for item in page.items if item.status == "EXPIRED")
+                cursor = page.next_cursor
+                if not cursor:
+                    break
+        except Exception as exc:
+            raise self._map_exception(exc) from exc
+        return sorted(expired)
+
     def find_tools(self, toolkit: str, query: str, limit: int = 8) -> list[dict[str, Any]]:
         """Search one app's actions and return compact schemas for the model."""
         composio = self.initialize()
@@ -366,25 +383,24 @@ class ComposioSessionManager:
                 PermissionDeniedError,
                 RateLimitError as SDKRateLimitError,
             )
-        except Exception:
-            composio_exceptions = None
-            APIConnectionError = APITimeoutError = SDKRateLimitError = ()  # type: ignore[assignment]
-            SDKAuthenticationError = PermissionDeniedError = ()  # type: ignore[assignment]
-
-        if composio_exceptions and isinstance(
-            exc, composio_exceptions.ApiKeyNotProvidedError
-        ):
-            return ConfigurationError("Missing COMPOSIO_API_KEY. Add it to .env.")
-        if isinstance(exc, SDKAuthenticationError):
-            return AuthenticationError("Composio authentication failed.")
-        if isinstance(exc, PermissionDeniedError):
-            return AuthenticationError("Composio permissions are missing or expired.")
-        if isinstance(exc, SDKRateLimitError):
-            return RateLimitError("Composio rate limit reached. Retry later.")
-        if isinstance(exc, (APITimeoutError, TimeoutError)):
+        except ImportError:
+            # Fall through to status/message mapping if the SDK is unavailable.
+            pass
+        else:
+            if isinstance(exc, composio_exceptions.ApiKeyNotProvidedError):
+                return ConfigurationError("Missing COMPOSIO_API_KEY. Add it to .env.")
+            if isinstance(exc, SDKAuthenticationError):
+                return AuthenticationError("Composio authentication failed.")
+            if isinstance(exc, PermissionDeniedError):
+                return AuthenticationError("Composio permissions are missing or expired.")
+            if isinstance(exc, SDKRateLimitError):
+                return RateLimitError("Composio rate limit reached. Retry later.")
+            if isinstance(exc, APITimeoutError):
+                return TemporaryServiceError("Composio request timed out.")
+            if isinstance(exc, APIConnectionError):
+                return TemporaryServiceError("Temporary Composio connection failure.")
+        if isinstance(exc, TimeoutError):
             return TemporaryServiceError("Composio request timed out.")
-        if isinstance(exc, APIConnectionError):
-            return TemporaryServiceError("Temporary Composio connection failure.")
 
         status_code = getattr(exc, "status_code", None)
         if status_code == 401 or status_code == 403:

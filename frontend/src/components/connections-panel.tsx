@@ -2,9 +2,10 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Search, X } from 'lucide-react';
+import { Search, Workflow, X } from 'lucide-react';
 import { ConnectionTile } from '@/components/connection-tile';
-import { api, type DirectoryApp } from '@/lib/api';
+import { SideEmpty, SideError, SideLoading, StatusPill } from '@/components/side-page';
+import { api, type ConnectedApps, type DirectoryApp } from '@/lib/api';
 
 type View = 'popular' | 'connected' | 'all' | (string & {});
 
@@ -17,7 +18,7 @@ function rank(app: DirectoryApp, term: string): number {
   return -1;
 }
 
-export function ConnectionsPanel({ userId, onClose }: { userId: string; onClose: () => void }) {
+export function ConnectionsPanel({ userId }: { userId: string }) {
   const queryClient = useQueryClient();
   const searchRef = useRef<HTMLInputElement>(null);
   const [view, setView] = useState<View>('popular');
@@ -30,25 +31,27 @@ export function ConnectionsPanel({ userId, onClose }: { userId: string; onClose:
   const connectedQuery = useQuery({ queryKey: connectedKey, queryFn: api.getConnectedApps, staleTime: 15000, retry: 1 });
 
   const connected = useMemo(() => new Set(connectedQuery.data?.toolkits ?? []), [connectedQuery.data]);
+  const expired = useMemo(() => new Set(connectedQuery.data?.expired ?? []), [connectedQuery.data]);
   const apps = useMemo(() => directory.data?.apps ?? [], [directory.data]);
   const bySlug = useMemo(() => new Map(apps.map((app) => [app.slug, app])), [apps]);
 
   const markConnected = useCallback((slug: string) => {
-    queryClient.setQueryData<{ toolkits: string[] }>(['integrations-connected', userId], (old) => ({
+    queryClient.setQueryData<ConnectedApps>(['integrations-connected', userId], (old) => ({
       toolkits: Array.from(new Set([...(old?.toolkits ?? []), slug])),
+      expired: (old?.expired ?? []).filter((entry) => entry !== slug),
     }));
     void queryClient.invalidateQueries({ queryKey: ['integrations-connected', userId] });
   }, [queryClient, userId]);
 
   const connectedApps = useMemo<DirectoryApp[]>(
-    () => Array.from(connected).map((slug) => bySlug.get(slug) ?? {
+    () => Array.from(new Set([...connected, ...expired])).map((slug) => bySlug.get(slug) ?? {
       slug,
       name: slug.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()),
-      description: 'Connected to Harvie.',
+      description: 'Manage this connection to Harvie.',
       category: 'other',
       category_label: 'Other',
     }),
-    [connected, bySlug],
+    [connected, expired, bySlug],
   );
 
   const searching = term.length > 0;
@@ -60,7 +63,7 @@ export function ConnectionsPanel({ userId, onClose }: { userId: string; onClose:
         .sort((a, b) => a.score - b.score);
       return { title: `Results for “${deferredSearch}”`, items: matches.map((entry) => entry.app) };
     }
-    if (view === 'connected') return { title: 'Connected', items: connectedApps };
+    if (view === 'connected') return { title: 'Your apps', items: connectedApps };
     if (view === 'all') return { title: 'All apps', items: apps };
     if (view === 'popular') {
       return { title: 'Popular', items: (directory.data?.popular ?? []).map((slug) => bySlug.get(slug)).filter((app): app is DirectoryApp => Boolean(app)) };
@@ -69,36 +72,29 @@ export function ConnectionsPanel({ userId, onClose }: { userId: string; onClose:
     return { title: category?.label ?? 'Apps', items: apps.filter((app) => app.category === view) };
   }, [searching, term, deferredSearch, view, apps, connectedApps, directory.data, bySlug]);
 
-  const railItem = (id: View, label: string, count?: number) => (
+  const filterButton = (id: View, label: string) => (
     <button
       key={id}
       type="button"
-      className="connections-rail-item"
-      aria-current={!searching && view === id ? 'page' : undefined}
+      className={`side-button ${!searching && view === id ? 'side-button-primary' : 'side-button-quiet'}`}
+      aria-pressed={!searching && view === id}
       onClick={() => { setSearch(''); setView(id); }}
     >
-      <span>{label}</span>
-      {count !== undefined && <small>{count}</small>}
+      {label}
     </button>
   );
 
   return (
-    <section className="connections-stage" aria-labelledby="connections-title">
-      <header className="connections-header">
-        <div>
-          <h2 id="connections-title">Connections</h2>
-          <p>
-            {directory.data ? `${apps.length} apps` : 'Apps Harvie can use'}
-            {connected.size > 0 && ` · ${connected.size} connected`}
-          </p>
-        </div>
-        <label className="connections-search">
-          <Search size={15} aria-hidden="true" />
-          <span className="sr-only">Search apps</span>
+    <section className="space-y-4" aria-labelledby="directory-title">
+      <div className="flex flex-wrap gap-2">
+        <div className="relative min-w-0 flex-[1_1_260px]">
+          <Search size={16} className="pointer-events-none absolute top-3 left-3 text-zinc-400" aria-hidden="true" />
           <input
             ref={searchRef}
             type="search"
             value={search}
+            className="side-field side-field-search [&::-webkit-search-cancel-button]:hidden"
+            aria-label="Search apps"
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Escape') setSearch(''); }}
             placeholder="Search apps"
@@ -106,57 +102,53 @@ export function ConnectionsPanel({ userId, onClose }: { userId: string; onClose:
             spellCheck={false}
           />
           {search && (
-            <button type="button" aria-label="Clear search" onClick={() => { setSearch(''); searchRef.current?.focus(); }}>
+            <button type="button" className="side-button side-button-quiet absolute top-0.5 right-0.5" aria-label="Clear search" onClick={() => { setSearch(''); searchRef.current?.focus(); }}>
               <X size={14} />
             </button>
           )}
-        </label>
-        <button type="button" onClick={onClose} className="connections-back">
-          <ArrowLeft size={14} aria-hidden="true" />
-          Workspace
-        </button>
-      </header>
-
-      <div className="connections-body">
-        <nav className="connections-rail" aria-label="Connection categories">
-          {railItem('popular', 'Popular')}
-          {railItem('connected', 'Connected', connected.size)}
-          {railItem('all', 'All apps', apps.length || undefined)}
-          <span className="connections-rail-label">Categories</span>
-          {(directory.data?.categories ?? []).map((category) => railItem(category.id, category.label, category.count))}
-        </nav>
-
-        <div className="connections-pane">
-          <div className="connections-pane-head">
-            <h3>{title}</h3>
-            <span aria-live="polite">{directory.data ? `${items.length} ${items.length === 1 ? 'app' : 'apps'}` : ''}</span>
-          </div>
-          <div className="connections-scroll">
-            {directory.isPending ? (
-              <ul className="connections-grid" aria-hidden="true">
-                {Array.from({ length: 12 }, (_, index) => <li key={index} className="app-tile app-tile-skeleton animate-pulse" />)}
-              </ul>
-            ) : directory.isError ? (
-              <div className="connections-empty">
-                <p>Apps couldn’t load.</p>
-                <button type="button" onClick={() => void directory.refetch()}>Try again</button>
-              </div>
-            ) : items.length === 0 ? (
-              <div className="connections-empty">
-                <p>{searching ? 'No apps match that search.' : view === 'connected' ? 'Nothing connected yet.' : 'No apps here.'}</p>
-                {!searching && view === 'connected' && <button type="button" onClick={() => setView('popular')}>Browse popular apps</button>}
-                {searching && <button type="button" onClick={() => setSearch('')}>Clear search</button>}
-              </div>
-            ) : (
-              <ul className="connections-grid">
-                {items.map((app) => (
-                  <ConnectionTile key={app.slug} app={app} connected={connected.has(app.slug)} onConnected={markConnected} />
-                ))}
-              </ul>
-            )}
-          </div>
         </div>
+        <select
+          aria-label="App category"
+          className="side-field flex-[1_1_155px] sm:flex-[0_1_196px]"
+          value={searching || ['popular', 'all', 'connected'].includes(view) ? '' : view}
+          onChange={(event) => { setSearch(''); setView(event.target.value || 'popular'); }}
+        >
+          <option value="">All categories</option>
+          {(directory.data?.categories ?? []).map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}
+        </select>
       </div>
+      <div role="group" aria-label="Filter apps" className="flex flex-wrap items-center gap-1">
+        {filterButton('popular', 'Popular')}
+        {filterButton('connected', 'Your apps')}
+        {filterButton('all', 'All apps')}
+      </div>
+      {connectedQuery.isError && <SideError onRetry={() => void connectedQuery.refetch()}>Couldn’t check your connection statuses.</SideError>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="directory-title" className="side-section-title min-w-0 wrap-break-word">{title}</h2>
+        {directory.data && <StatusPill>{items.length} {items.length === 1 ? 'app' : 'apps'}</StatusPill>}
+      </div>
+      {directory.isError && <SideError onRetry={() => void directory.refetch()}>Couldn’t load the app directory.</SideError>}
+      {(directory.isPending || (view === 'connected' && !searching && connectedQuery.isPending)) ? <SideLoading label="Loading apps…" />
+        : items.length ? (
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {items.map((app) => (
+              <ConnectionTile
+                key={app.slug}
+                app={app}
+                userId={userId}
+                connection={connected.has(app.slug) ? 'connected' : expired.has(app.slug) ? 'expired' : connectedQuery.isSuccess ? 'idle' : 'unknown'}
+                onConnected={markConnected}
+              />
+            ))}
+          </ul>
+        ) : !directory.isError && !(view === 'connected' && !searching && connectedQuery.isError) && (
+          <SideEmpty
+            icon={Workflow}
+            title={searching ? 'No matching apps' : 'No apps here yet'}
+            description={searching ? 'Try searching by app name or category.' : 'Browse popular apps to find something to connect.'}
+            action={<button type="button" className="side-button" onClick={() => { setSearch(''); setView('popular'); }}>{searching ? 'Clear search' : 'Browse popular apps'}</button>}
+          />
+        )}
     </section>
   );
 }
