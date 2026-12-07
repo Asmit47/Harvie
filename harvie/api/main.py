@@ -1,5 +1,6 @@
 import hmac
 import logging
+import os
 import re
 from contextlib import asynccontextmanager
 
@@ -7,30 +8,53 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from harvie.api.routes import chat, greeting, health, integrations, memory, open_loops, session
-from harvie.integrations.composio.session import session_manager
+from harvie.api.routes import api_keys, chat, feed, greeting, health, integrations, memory, open_loops, session, tasks
 from harvie.core.config import settings
 from harvie.core.identity import reset_request_user_id, set_request_user_id
+from harvie.core.llm_providers import ProviderKeyError
 
+logging.basicConfig(
+    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+)
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Manage connection pool and database schema lifecycle."""
+    """Connection pool, schema, background lanes (tasks + proactive loops)."""
     from harvie.core.db import close_pool, init_db
+    from harvie.loops.scheduler import start_scheduler, stop_scheduler
     from harvie.memory.tier2_session import cleanup_expired_sessions
+    from harvie.tasks.runner import task_worker
 
     logger.info("Starting up: initializing database and connection pool...")
     init_db()
+    from harvie.core.llm import check_groq_api_key
+    check_groq_api_key()
     cleanup_expired_sessions()
+    if settings.TASK_WORKER_ENABLED:
+        task_worker.start()
+    start_scheduler()
+    from harvie.integrations.composio.session import session_manager
+
     session_manager.validate_environment()
     yield
-    logger.info("Shutting down: closing connection pool...")
+    logger.info("Shutting down: stopping background lanes and closing pool...")
+    stop_scheduler()
+    task_worker.stop()
+    from harvie.core.tracing import flush_traces
+    from harvie.memory.learning_worker import drain_learning
+    drain_learning(timeout=2)
+    flush_traces(timeout=2)
     close_pool()
 
 
 app = FastAPI(title="Harvie API", version="0.1.0", lifespan=lifespan)
+
+
+@app.exception_handler(ProviderKeyError)
+async def provider_key_error(_request: Request, exc: ProviderKeyError):
+    return JSONResponse({"detail": str(exc), "status": exc.status}, status_code=503)
 
 
 @app.middleware("http")
@@ -74,6 +98,9 @@ app.include_router(session.router)
 app.include_router(memory.router)
 app.include_router(open_loops.router)
 app.include_router(integrations.router)
+app.include_router(feed.router)
+app.include_router(tasks.router)
+app.include_router(api_keys.router)
 
 
 if __name__ == "__main__":

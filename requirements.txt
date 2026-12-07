@@ -11,8 +11,12 @@ langchain-huggingface
 langchain-text-splitters
 langgraph-checkpoint-postgres
 psycopg[binary,pool]
+cryptography
+httpx
 langsmith
 fastapi
 uvicorn[standard]
 pydantic
 composio
+apscheduler
+typesafe-sdk

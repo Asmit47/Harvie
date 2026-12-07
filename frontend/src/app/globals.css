@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "./landing.css";
+@import "./side-pages.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -25,6 +26,15 @@
   --input: #27272a;
   --ring: #a3e635;
   --radius: 0.875rem;
+  /* Surface curves. A card nested in a shell is the shell radius minus its inset (18 - 6 = 12). */
+  --ui-radius-chip: 8px;
+  --ui-radius-control: 12px;
+  --ui-radius-card: 16px;
+  --ui-radius-shell: 18px;
+  --ui-radius-pill: 999px;
+  --ui-glass-border: rgba(255, 255, 255, 0.08);
+  --ui-glass-fill: rgba(255, 255, 255, 0.035);
+  --ui-glass-shell: rgba(24, 24, 27, 0.6);
   --font-sans: var(--font-inter);
   --font-heading: var(--font-inter);
   --font-mono: var(--font-inter);
@@ -270,10 +280,33 @@ input:focus-visible {
   margin-top: 12px;
 }
 
+.conversation-queue-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  color: #a1a1aa;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.conversation-queue-action {
+  border: 0;
+  padding: 0;
+  color: #d4d4d8;
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.conversation-queue-action:hover {
+  color: #a3e635;
+}
+
 .connection-card-group {
   display: grid;
   gap: 12px;
-  width: min(100%, 380px);
+  width: min(100%, 420px);
   margin-top: 16px;
 }
 
@@ -286,9 +319,15 @@ input:focus-visible {
 
 .connection-card {
   min-width: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 16px;
   padding: 14px;
-  background: #27272a;
+  background: rgba(255, 255, 255, 0.035);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.connection-card-main {
+  min-width: 0;
 }
 
 .connection-card-heading {
@@ -298,7 +337,7 @@ input:focus-visible {
 }
 
 .connection-card-heading strong,
-.connection-card-heading span:not(.connection-card-icon):not(.connection-calendar-icon) {
+.connection-card-heading span:not(.connection-card-icon) {
   display: block;
 }
 
@@ -317,54 +356,52 @@ input:focus-visible {
 
 .connection-card-icon {
   display: grid;
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   flex: none;
   place-items: center;
-  border-radius: 10px;
-  background: #ffffff;
-}
-
-.connection-card-icon svg {
-  width: 30px;
-  height: 26px;
-}
-
-.connection-calendar-icon {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-top: 5px solid #1967d2;
-  border-radius: 4px;
-  color: #ffffff;
-  background: #4285f4;
-  font-size: 16px;
-  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .connection-card-action {
   display: flex;
   width: 100%;
-  min-height: 40px;
+  min-height: 36px;
   align-items: center;
   justify-content: center;
   gap: 6px;
   margin-top: 13px;
-  border: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 999px;
-  color: #ffffff;
-  background: #52525b;
-  font-size: 14px;
-  font-weight: 500;
+  padding: 0 14px;
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .connection-card-action:hover:not(:disabled) {
-  background: #71717a;
+  border-color: rgba(163, 230, 53, 0.45);
+  color: #d9f99d;
+  background: rgba(163, 230, 53, 0.08);
+}
+
+.connection-card-action[data-connected='true'] {
+  border-color: rgba(163, 230, 53, 0.28);
+  color: #d9f99d;
+  background: rgba(163, 230, 53, 0.1);
+  opacity: 1;
 }
 
 .connection-card-action:disabled {
   cursor: default;
+}
+
+.connection-card-action:disabled:not([data-connected='true']) {
   opacity: 0.65;
 }
 
@@ -812,6 +849,7 @@ input:focus-visible {
 @media (prefers-reduced-transparency: reduce) {
 
   .harvie-sidebar,
+  .connection-card,
   .workspace-card,
   .command-bar {
     background: #18181b;
