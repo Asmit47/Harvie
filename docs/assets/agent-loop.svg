@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-labelledby="title desc">
+  <title id="title">Harvie LangGraph state graph</title>
+  <desc id="desc">START to load_context. If daily_checkup_needed, run_daily_checkup then generate_answer; otherwise straight to generate_answer. generate_answer loops through tool_executor while the model emits tool calls, then persist_memory, then END.</desc>
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#1F1F23"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#A1A1AA"/>
+    </marker>
+    <marker id="arrow-dim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#52525B"/>
+    </marker>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .edge { fill: none; stroke: #A1A1AA; stroke-width: 1.6; stroke-dasharray: 6 7; animation: flow 1.2s linear infinite; }
+      .edge.dim { stroke: #52525B; }
+      .node { fill: #18181B; stroke: #3F3F46; stroke-width: 1.5; }
+      .node.optional { stroke-dasharray: 5 5; }
+      .term { fill: #18181B; stroke: #3F3F46; stroke-width: 1.5; }
+      .t-start { animation: n-start 10s linear infinite; }
+      .t-load { animation: n-load 10s linear infinite; }
+      .t-answer { animation: n-answer 10s linear infinite; }
+      .t-tools { animation: n-tools 10s linear infinite; }
+      .t-persist { animation: n-persist 10s linear infinite; }
+      .t-end { animation: n-end 10s linear infinite; }
+      @keyframes flow { to { stroke-dashoffset: -13; } }
+      @keyframes n-start   { 0%, 7% { stroke: #A3E635; fill: #1A2E05; } 9%, 100% { stroke: #3F3F46; fill: #18181B; } }
+      @keyframes n-load    { 0%, 7% { stroke: #3F3F46; fill: #18181B; } 9%, 19% { stroke: #A3E635; fill: #1A2E05; } 21%, 100% { stroke: #3F3F46; fill: #18181B; } }
+      @keyframes n-answer  { 0%, 19% { stroke: #3F3F46; fill: #18181B; } 21%, 33% { stroke: #A3E635; fill: #1A2E05; } 35%, 47% { stroke: #3F3F46; fill: #18181B; } 49%, 61% { stroke: #A3E635; fill: #1A2E05; } 63%, 100% { stroke: #3F3F46; fill: #18181B; } }
+      @keyframes n-tools   { 0%, 33% { stroke: #3F3F46; fill: #18181B; } 35%, 47% { stroke: #A3E635; fill: #1A2E05; } 49%, 100% { stroke: #3F3F46; fill: #18181B; } }
+      @keyframes n-persist { 0%, 61% { stroke: #3F3F46; fill: #18181B; } 63%, 75% { stroke: #A3E635; fill: #1A2E05; } 77%, 100% { stroke: #3F3F46; fill: #18181B; } }
+      @keyframes n-end     { 0%, 75% { stroke: #3F3F46; fill: #18181B; } 77%, 89% { stroke: #A3E635; fill: #1A2E05; } 91%, 100% { stroke: #3F3F46; fill: #18181B; } }
+      @media (prefers-reduced-motion: reduce) {
+        .edge, .t-start, .t-load, .t-answer, .t-tools, .t-persist, .t-end { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <rect width="1280" height="420" rx="24" fill="#0A0A0A"/>
+  <rect width="1280" height="420" rx="24" fill="url(#grid)"/>
+  <rect x="0.75" y="0.75" width="1278.5" height="418.5" rx="23.25" fill="none" stroke="#27272A" stroke-width="1.5"/>
+
+  <text class="sans" x="40" y="56" font-size="24" font-weight="700" fill="#FFFFFF">Agent loop</text>
+  <text class="mono" x="40" y="82" font-size="12" fill="#71717A">harvie/core/graph.py · StateGraph(HarvieState)</text>
+
+  <!-- Edges -->
+  <path class="edge" d="M78 220 H133" marker-end="url(#arrow)"/>
+  <path class="edge dim" d="M300 186 C300 120 340 90 403 90" marker-end="url(#arrow-dim)"/>
+  <path class="edge dim" d="M635 90 C690 90 700 130 700 184" marker-end="url(#arrow-dim)"/>
+  <path class="edge" d="M365 220 H523" marker-end="url(#arrow)"/>
+  <path class="edge" d="M610 254 V314" marker-end="url(#arrow)"/>
+  <path class="edge" d="M670 316 V256" marker-end="url(#arrow)"/>
+  <path class="edge" d="M755 220 H873" marker-end="url(#arrow)"/>
+  <path class="edge" d="M1105 220 H1195" marker-end="url(#arrow)"/>
+
+  <!-- Edge labels -->
+  <g class="mono" font-size="11" fill="#A1A1AA">
+    <text x="292" y="146" text-anchor="end">daily_checkup_needed</text>
+    <text x="444" y="210" text-anchor="middle">otherwise</text>
+    <text x="600" y="289" text-anchor="end">tool_calls</text>
+    <text x="680" y="289">ToolMessages</text>
+    <text x="814" y="210" text-anchor="middle">no tool_calls</text>
+  </g>
+
+  <!-- Terminals -->
+  <circle class="term t-start" cx="60" cy="220" r="18"/>
+  <text class="mono" x="60" y="256" font-size="11" fill="#71717A" text-anchor="middle">START</text>
+  <circle class="term t-end" cx="1215" cy="220" r="18"/>
+  <circle cx="1215" cy="220" r="8" fill="#A3E635"/>
+  <text class="mono" x="1215" y="256" font-size="11" fill="#71717A" text-anchor="middle">END</text>
+
+  <!-- Nodes -->
+  <rect class="node t-load" x="135" y="186" width="230" height="68" rx="12"/>
+  <text class="mono" x="250" y="214" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">load_context</text>
+  <text class="mono" x="250" y="236" font-size="11" fill="#A1A1AA" text-anchor="middle">build context + system prompt</text>
+
+  <rect class="node optional" x="405" y="56" width="230" height="68" rx="12"/>
+  <text class="mono" x="520" y="84" font-size="15" font-weight="600" fill="#D4D4D8" text-anchor="middle">run_daily_checkup</text>
+  <text class="mono" x="520" y="106" font-size="11" fill="#A1A1AA" text-anchor="middle">calendar + unread Gmail</text>
+
+  <rect class="node t-answer" x="525" y="186" width="230" height="68" rx="12"/>
+  <text class="mono" x="640" y="214" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">generate_answer</text>
+  <text class="mono" x="640" y="236" font-size="11" fill="#A1A1AA" text-anchor="middle">LLM bound to Jev tool subset</text>
+
+  <rect class="node t-tools" x="525" y="316" width="230" height="68" rx="12"/>
+  <text class="mono" x="640" y="344" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">tool_executor</text>
+  <text class="mono" x="640" y="366" font-size="11" fill="#A1A1AA" text-anchor="middle">LangGraph ToolNode(ALL_TOOLS)</text>
+
+  <rect class="node t-persist" x="875" y="186" width="230" height="68" rx="12"/>
+  <text class="mono" x="990" y="214" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">persist_memory</text>
+  <text class="mono" x="990" y="236" font-size="11" fill="#A1A1AA" text-anchor="middle">append reply to history</text>
+
+  <!-- Footnote -->
+  <text class="mono" x="40" y="392" font-size="12" fill="#71717A">checkpointer: PostgresSaver</text>
+  <text class="mono" x="40" y="372" font-size="12" fill="#71717A">thread_id = {user_id}:{session_id}</text>
+  <text class="mono" x="1240" y="392" font-size="12" fill="#71717A" text-anchor="end">dashed = conditional branch</text>
+</svg>

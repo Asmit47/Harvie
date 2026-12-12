@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+  <title id="title">Harvie</title>
+  <desc id="desc">Harvie, a proactive personal AI agent with persistent memory and tool integrations.</desc>
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#27272A"/>
+    </pattern>
+    <radialGradient id="halo" cx="930" cy="180" r="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A3E635" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#A3E635" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0A0A0A"/>
+      <stop offset="0.55" stop-color="#0A0A0A" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#0A0A0A" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="card">
+      <rect width="1200" height="360" rx="24"/>
+    </clipPath>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .pulse { transform-box: fill-box; transform-origin: center; animation: pulse 3s ease-out infinite; }
+      .pulse.p2 { animation-delay: 1.5s; }
+      .blink { animation: blink 1.8s ease-in-out infinite; }
+      .rise { animation: rise 1.1s cubic-bezier(.2,.8,.2,1) both; }
+      .rise.d1 { animation-delay: .12s; }
+      .rise.d2 { animation-delay: .24s; }
+      .rise.d3 { animation-delay: .36s; }
+      @keyframes pulse { 0% { transform: scale(1); opacity: .6; } 100% { transform: scale(3.4); opacity: 0; } }
+      @keyframes blink { 50% { opacity: .25; } }
+      @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+      @media (prefers-reduced-motion: reduce) {
+        .pulse, .blink, .rise { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <g clip-path="url(#card)">
+    <rect width="1200" height="360" fill="#0A0A0A"/>
+    <rect width="1200" height="360" fill="url(#grid)"/>
+    <rect width="1200" height="360" fill="url(#halo)"/>
+    <rect width="760" height="360" fill="url(#fade)"/>
+
+    <!-- Memory nucleus -->
+    <g fill="none">
+      <g>
+        <circle cx="930" cy="180" r="140" stroke="#27272A" stroke-width="1.5" stroke-dasharray="3 7"/>
+        <circle cx="1070" cy="180" r="5" fill="#F4C98A"/>
+        <animateTransform attributeName="transform" type="rotate" from="40 930 180" to="400 930 180" dur="46s" repeatCount="indefinite"/>
+      </g>
+      <g>
+        <circle cx="930" cy="180" r="100" stroke="#3F3F46" stroke-width="1.5"/>
+        <circle cx="1030" cy="180" r="5.5" fill="#D9F99D"/>
+        <animateTransform attributeName="transform" type="rotate" from="200 930 180" to="-160 930 180" dur="30s" repeatCount="indefinite"/>
+      </g>
+      <g>
+        <circle cx="930" cy="180" r="60" stroke="#52525B" stroke-width="1.5"/>
+        <circle cx="990" cy="180" r="6" fill="#A3E635"/>
+        <animateTransform attributeName="transform" type="rotate" from="-60 930 180" to="300 930 180" dur="18s" repeatCount="indefinite"/>
+      </g>
+      <circle class="pulse" cx="930" cy="180" r="14" fill="#A3E635" fill-opacity="0.35"/>
+      <circle class="pulse p2" cx="930" cy="180" r="14" fill="#A3E635" fill-opacity="0.35"/>
+      <circle cx="930" cy="180" r="14" fill="#A3E635"/>
+    </g>
+    <g class="mono" font-size="12" fill="#71717A">
+      <text x="930" y="108" text-anchor="middle">persona</text>
+      <text x="930" y="68" text-anchor="middle">session</text>
+      <text x="930" y="30" text-anchor="middle">knowledge</text>
+      <text x="930" y="344" text-anchor="middle">open loops · feed · approvals</text>
+    </g>
+
+    <!-- Brand -->
+    <g class="rise">
+      <g transform="translate(88 94) scale(0.15)">
+        <path transform="translate(-10.89 518.94)" fill="#A3E635" d="M 10.890625 -10.113281 C 10.890625 -4.667969 15.558594 0 21.007812 0 L 91.027344 0 C 96.472656 0 101.144531 -4.667969 101.144531 -10.113281 L 101.144531 -286.3125 C 101.144531 -291.757812 105.8125 -296.425781 111.257812 -296.425781 L 271.527344 -296.425781 C 276.976562 -296.425781 281.644531 -291.757812 281.644531 -286.3125 L 281.644531 -10.113281 C 281.644531 -4.667969 286.3125 0 291.757812 0 L 361.777344 0 C 367.226562 0 371.894531 -4.667969 371.894531 -10.113281 L 371.894531 -286.3125 C 371.894531 -291.757812 367.226562 -296.425781 361.777344 -296.425781 L 336.882812 -296.425781 C 331.4375 -296.425781 326.769531 -301.09375 326.769531 -306.539062 L 326.769531 -323.65625 C 326.769531 -329.101562 322.101562 -333.769531 316.652344 -333.769531 L 291.757812 -333.769531 C 286.3125 -333.769531 281.644531 -338.4375 281.644531 -343.886719 L 281.644531 -360.222656 C 281.644531 -365.667969 276.976562 -370.335938 271.527344 -370.335938 L 111.257812 -370.335938 C 105.8125 -370.335938 101.144531 -375.003906 101.144531 -380.453125 L 101.144531 -508.824219 C 101.144531 -514.269531 96.472656 -518.9375 91.027344 -518.9375 L 21.007812 -518.9375 C 15.558594 -518.9375 10.890625 -514.269531 10.890625 -508.824219 Z"/>
+      </g>
+      <text class="sans" x="164" y="160" font-size="76" font-weight="700" letter-spacing="-2.5" fill="#FFFFFF">Harvie</text>
+    </g>
+    <g class="sans rise d1" font-size="23" fill="#A1A1AA">
+      <text x="90" y="216">A proactive personal AI agent that remembers</text>
+      <text x="90" y="246">what matters and follows through across your tools.</text>
+    </g>
+    <g class="rise d2">
+      <circle class="blink" cx="96" cy="292" r="5" fill="#A3E635"/>
+      <text class="mono" x="112" y="297" font-size="14" fill="#71717A">LangGraph agent · 3-tier memory · Composio tools · proactive loops</text>
+    </g>
+  </g>
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="23.25" fill="none" stroke="#27272A" stroke-width="1.5"/>
+</svg>

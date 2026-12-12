@@ -1,48 +1,101 @@
-# Harvie
+<div align="center">
 
-Harvie is a LangGraph business assistant with three memory tiers:
+<img src="docs/assets/harvie-banner.svg" alt="Harvie — a proactive personal AI agent with persistent memory and tool integrations" width="100%" />
 
-- Tier 1: per-user persona fields with source, confidence, and status metadata in PostgreSQL.
-- Tier 2: session working memory through a PostgreSQL LangGraph checkpointer.
-- Tier 3: optional Supermemory knowledge search/save tools.
+<br />
 
-Open loops (tasks, commitments, follow-ups, waiting items, and unresolved questions)
-are stored separately in PostgreSQL, so they survive expired chat sessions. The API exposes
-them at `GET/POST /open-loops`, with `PATCH /open-loops/{id}`, and complete/snooze actions.
-Chat responses include separate `attention_items` for deterministic overdue or due-soon loops.
+<p>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white&labelColor=18181B" />
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-API-009688?style=flat-square&logo=fastapi&logoColor=white&labelColor=18181B" />
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-agent-A3E635?style=flat-square&logo=langchain&logoColor=white&labelColor=18181B" />
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-memory-4169E1?style=flat-square&logo=postgresql&logoColor=white&labelColor=18181B" />
+  <img alt="Next.js 15" src="https://img.shields.io/badge/Next.js-15-FFFFFF?style=flat-square&logo=nextdotjs&logoColor=white&labelColor=18181B" />
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=61DAFB&labelColor=18181B" />
+  <img alt="TypeScript 5" src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white&labelColor=18181B" />
+  <img alt="Tailwind CSS 4" src="https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white&labelColor=18181B" />
+</p>
+<p>
+  <img alt="Groq" src="https://img.shields.io/badge/LLM-Groq-F55036?style=flat-square&labelColor=18181B" />
+  <img alt="Gemini fallback" src="https://img.shields.io/badge/Fallback-Gemini-8E75B2?style=flat-square&logo=googlegemini&logoColor=white&labelColor=18181B" />
+  <img alt="Clerk auth" src="https://img.shields.io/badge/Auth-Clerk-6C47FF?style=flat-square&logo=clerk&logoColor=white&labelColor=18181B" />
+  <img alt="Composio tools" src="https://img.shields.io/badge/Tools-Composio-A3E635?style=flat-square&labelColor=18181B" />
+  <img alt="Supermemory" src="https://img.shields.io/badge/Knowledge-Supermemory-F4C98A?style=flat-square&labelColor=18181B" />
+  <img alt="LangSmith tracing" src="https://img.shields.io/badge/Tracing-LangSmith-1C3C3C?style=flat-square&logo=langchain&logoColor=white&labelColor=18181B" />
+</p>
 
-## Agent architecture (v2)
+<p>
+  <a href="#overview"><b>Overview</b></a> ·
+  <a href="#quickstart"><b>Quickstart</b></a> ·
+  <a href="#architecture"><b>Architecture</b></a> ·
+  <a href="#how-the-agent-works"><b>Agent loop</b></a> ·
+  <a href="#memory-model"><b>Memory</b></a> ·
+  <a href="#tools-and-integrations"><b>Tools</b></a> ·
+  <a href="#api-reference"><b>API</b></a> ·
+  <a href="#testing"><b>Testing</b></a> ·
+  <a href="#deployment"><b>Deploy</b></a>
+</p>
 
-- **Jev gatekeeper** (`harvie/core/jev.py`): every chat turn is gated by the
-  TypeSafe AI System One SDK in one batched call — `openjev-latest` is tried
-  first, then `laya-1.0` if unavailable, followed by deterministic keyword
-  routing if both fail. The gate decides turn kind (chat / background
-  work / status check), intent mode, which app tool groups are relevant, which
-  context sources to load, the model tier (quick vs deep), and whether the turn
-  carries learnable preferences or commitments. Without `TYPESAFE_API_KEY`
-  (or `JEV_ENABLED=false`) Harvie falls back to deterministic keyword gating.
-- **Dual-lane chat/work**: `turn_kind=work` queues a durable `task_runs` row and
-  replies instantly; a background worker executes the objective on its own
-  checkpointer thread while the user keeps chatting. Outbound actions proposed
-  by a task become `pending_actions` and wait for approval — never auto-executed.
-- **Post-turn learning** (`harvie/memory/learning_worker.py`): runs after the
-  response, only when Jev flags a preference signal or commitment. Learns the
-  fixed persona fields, free-form preferences (stored in
-  `persona_profiles.profile.preferences`), and commitments (auto-created open
-  loops), all with the same confirmed/inferred + confidence provenance rules.
-- **Proactive loops** (`harvie/loops/`): an APScheduler heartbeat observes
-  Jev-selected connected sources every `LOOP_HEARTBEAT_MINUTES` (default 30),
-  diffs against `event_snapshots`, and triages with Jev — Harvie's own records
-  (open loops) update automatically; anything touching the outside world
-  becomes a pending action in the feed. Quiet hours and nudge preferences are
-  respected. A daily morning briefing lands in the feed at `LOOP_BRIEFING_HOUR`.
-- **Feed** (`harvie/memory/feed.py`, `/feed`, `/pending-actions`, `/tasks`):
-  the in-app surface for everything proactive — nudges, briefings, task
-  progress, and approval requests with unread badge in the sidebar.
-- **Web search**: `web_search` and `read_page` tools backed by Tavily
-  (`TAVILY_API_KEY`), gated by Jev like every other tool group.
+</div>
 
-## Setup
+---
+
+## Overview
+
+**Harvie** is a proactive personal AI agent that remembers what matters and helps you finish it across the tools you already use. It is a [LangGraph](https://github.com/langchain-ai/langgraph) agent served by FastAPI, backed by PostgreSQL, and fronted by a Next.js workspace with Clerk sign-in.
+
+Every chat turn first goes through **Jev**, a fast gatekeeper that returns typed decisions. Jev decides whether Harvie should answer now, run the job in the background, or report status. It also chooses which memories and tool groups to load and which model tier to use. Between conversations, Harvie checks your connected sources on a schedule and posts what matters to an in-app feed. Anything that would send or change something outside Harvie waits for your approval.
+
+### What it does
+
+| | Capability | Where it lives |
+|---|---|---|
+| 🧠 | **Three-tier memory**: a per-user persona with provenance, session memory checkpointed by LangGraph, and optional long-term knowledge in Supermemory | `harvie/memory/` |
+| 🚦 | **Jev gatekeeper**: one batched call to TypeSafe AI's System One model (`openjev-latest`, then `laya-1.0`) decides turn kind, intent, tool groups, context, and model tier. If Jev is unavailable, deterministic keyword routing takes over | `harvie/core/jev.py` |
+| 🔁 | **Tool-calling agent loop**: a LangGraph `StateGraph` with a `generate_answer ⇄ tool_executor` loop. The model sees only the tool subset Jev selected for the turn | `harvie/core/graph.py`, `harvie/nodes/` |
+| 🧵 | **Separate chat and work lanes**: delegated jobs become durable `task_runs` rows. A background worker runs them while you keep chatting | `harvie/tasks/` |
+| ⏰ | **Proactive loops**: an APScheduler heartbeat diffs Calendar, Gmail, Google Tasks, and Stripe against stored snapshots, and Jev triages what to surface. A morning briefing is posted daily | `harvie/loops/` |
+| ✅ | **Approve before acting**: actions proposed by background tasks or the heartbeat become `pending_actions` that you approve, edit, or reject on the Notices page | `harvie/memory/pending_actions.py` |
+| 📚 | **Post-turn learning**: when Jev flags a preference or commitment, a background thread extracts persona fields, preferences, and commitments, and stores them with confidence and provenance | `harvie/memory/learning_worker.py` |
+| 🔌 | **Integrations**: dedicated tools for Gmail, Google Calendar, Docs, Drive, Tasks, Slack, and read-only Stripe through Composio. Other Composio apps are reachable through generic find-then-run tools, and Tavily provides web search | `harvie/integrations/` |
+| 🔑 | **Bring your own key**: Fernet-encrypted personal keys for Groq, Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek, xAI, Mistral, or a trusted OpenAI-compatible endpoint | `harvie/core/llm_keys.py`, `harvie/core/llm_providers.py` |
+| 🔭 | **Observability**: every lane (chat, work, learning, heartbeat, briefing, cleanup) is a separately labeled LangSmith run | `harvie/core/tracing.py` |
+
+---
+
+## Quickstart
+
+This walkthrough takes you from a fresh clone to the full app on `http://localhost:3000` in one pass. Commands run from the repository root unless a step says otherwise.
+
+### 0. Prerequisites
+
+| Tool | Version | Notes |
+|---|---|---|
+| Python | **3.11+** | Production pins `3.11.9` in [`render.yaml`](render.yaml) |
+| Node.js + npm | **20+** recommended | Required for Next.js 15 in `frontend/` |
+| PostgreSQL | **16** (Homebrew steps below) | Any reachable PostgreSQL instance works through `DATABASE_URL` |
+| `openssl` | any | Generates the shared proxy secret |
+
+You also need API keys for **Groq** and **Google Gemini** (the models) and **Clerk** (sign-in). Everything else is optional.
+
+### 1. Clone
+
+```bash
+git clone https://github.com/Asmit47/Nexus.git Harvie
+cd Harvie
+```
+
+### 2. Start PostgreSQL and create the database
+
+```bash
+brew install postgresql@16
+brew services start postgresql@16
+createdb harvie
+```
+
+> [!TIP]
+> `postgresql@16` is keg-only. If you see `createdb: command not found`, run `export PATH="$(brew --prefix postgresql@16)/bin:$PATH"` and retry. You don't need migrations: the API creates every table, index, and the LangGraph checkpoint schema on startup (`init_db()` in `harvie/core/db.py`).
+
+### 3. Install the backend
 
 ```bash
 python3 -m venv .venv
@@ -51,199 +104,565 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-You also need a running PostgreSQL instance. For local development:
+### 4. Configure the backend (`.env`)
+
+Generate the shared secret that lets the Next.js proxy talk to the API:
 
 ```bash
-brew install postgresql@16
-brew services start postgresql@16
-createdb harvie
+openssl rand -hex 32
 ```
-# Stop PostgreSQL (frees up port 5432, saves RAM)
-brew services stop postgresql@16
-# Start it again
-brew services start postgresql@16
-# Restart
-brew services restart postgresql@16
-# Check status
-brew services list | grep postgres
 
+Then set at least these four values in `.env`:
 
-Fill in `GROQ_API_KEY` for the primary chat model and `GOOGLE_API_KEY` for the Gemini fallback/small-check model. `SUPERMEMORY_API_KEY` is optional; Harvie continues with persona and session memory when it is missing. The default chat model is Groq `openai/gpt-oss-120b`; the default fallback model is `gemini-3.5-flash`.
-
-Set `TYPESAFE_API_KEY` to enable Jev routing (`TYPESAFE_BASE_URL` defaults to `https://api.codiv.ai`) and `TAVILY_API_KEY` to enable web search and page extraction. Both keys are optional; without them Harvie continues without those provider-backed features.
-
-Set `DATABASE_URL` in `.env` to the PostgreSQL database created above:
-
-```bash
+```dotenv
 DATABASE_URL=postgresql://localhost:5432/harvie
+HARVIE_API_PROXY_SECRET=<output of openssl rand -hex 32>
+GROQ_API_KEY=<your Groq key>
+GOOGLE_API_KEY=<your Gemini key>
 ```
 
-Gmail, Google Calendar, Google Docs, Google Drive, Google Tasks, Slack, and
-read-only Stripe tools use Composio. Set `COMPOSIO_API_KEY`; production
-connections are scoped to the authenticated Clerk user ID. `COMPOSIO_USER_ID`
-is only an optional local CLI fallback.
+The backend reads `.env` from the repository root (`harvie/core/config.py`, which passes `override=True` so file values win over stale shell exports). The frontend keys at the bottom of `.env.example` (`HARVIE_API_URL` and the Clerk keys) are not read by the backend. They go in `frontend/.env.local` in the next step. Every backend variable is listed in the [environment reference](#environment-variables).
 
-Each authenticated account has its own persona profile in PostgreSQL. New
-accounts open directly in the dashboard: Harvie messages first, asks for a name,
-and offers Gmail and Calendar connection cards inside the conversation. The
-Connections view lists 580+ Composio apps with search, Popular, Connected, and
-category sections. Docs, Drive, Tasks, Slack, and Stripe have dedicated tools;
-other connected apps are reached through generic find-then-run tools. The app
-directory is cached for a day under `COMPOSIO_CACHE_DIR`. Welcome
-replies are scripted; unrelated questions and
-tasks use the normal LLM/tool flow. Progress, suggestions, and cards survive reloads
-in the user's welcome thread. Other
-persona fields start as unknown placeholders and can be filled or updated from
-relevant user messages over time. Conversation text itself is not copied into
-the persona record.
-
-Authorize Google integrations from the CLI:
-
-```bash
-python -m harvie auth gmail
-python -m harvie auth calendar
-python -m harvie auth docs
-python -m harvie auth drive
-python -m harvie auth tasks
-python -m harvie auth slack
-python -m harvie auth stripe
-```
-
-## Run The API
-
-```bash
-uvicorn harvie.api.main:app --reload --port 8000
-```
-
-## Run The Frontend
-
-In another terminal:
+### 5. Install and configure the frontend (`frontend/.env.local`)
 
 ```bash
 cd frontend
 npm install
+```
+
+Create `frontend/.env.local`. It is already gitignored by the root `.gitignore`.
+
+```dotenv
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+CLERK_SECRET_KEY=sk_test_...
+# Must be identical to HARVIE_API_PROXY_SECRET in the backend .env
+HARVIE_API_PROXY_SECRET=<same value as the backend>
+# Optional in development; the proxy defaults to http://localhost:8000
+# HARVIE_API_URL=http://localhost:8000
+```
+
+Return to the repository root:
+
+```bash
+cd ..
+```
+
+### 6. Run backend and frontend together
+
+Use two terminals, both started from the repository root.
+
+**Terminal 1: API on `:8000`**
+
+```bash
+source .venv/bin/activate
+uvicorn harvie.api.main:app --reload --port 8000
+```
+
+On startup the API opens the connection pool and creates the schema. It then checks the Groq key, clears expired sessions, and starts the task worker, the scheduler (heartbeat, briefing, and hourly session cleanup), and the Composio environment check.
+
+**Terminal 2: web app on `:3000`**
+
+```bash
+cd frontend
 npm run dev
 ```
 
-The app runs at `http://localhost:3000`. Configure Clerk keys and the backend
-proxy settings in the frontend environment before signing in.
-
-Health check:
+### 7. Verify
 
 ```bash
 curl http://localhost:8000/health
+# {"status":"ok"}
 ```
 
-Chat:
+Open **http://localhost:3000**, select **Try Beta** to sign up with Clerk, or go straight to `http://localhost:3000/app`. Once you're on `/app`, where Harvie says hello first, asks your name, and offers Gmail and Calendar connection cards inside the conversation.
+
+### 8. Optional: switch on the extras
+
+| Feature | What to set | Effect when missing |
+|---|---|---|
+| App integrations | `COMPOSIO_API_KEY`, then connect apps from **Connections** in the UI | App tools return `Missing COMPOSIO_API_KEY` errors. Once the key is set, an unconnected app makes Harvie show a connection card |
+| Long-term knowledge | `SUPERMEMORY_API_KEY` | Tier 3 is disabled. Persona and session memory still work |
+| Smart routing | `TYPESAFE_API_KEY` | Deterministic keyword gating. Every turn stays in the chat lane |
+| Web search | `TAVILY_API_KEY` | `web_search` and `read_page` return "not configured. Add TAVILY_API_KEY." |
+| Personal model keys | `HARVIE_ENCRYPTION_KEY` (a Fernet key) | **Settings → API Keys** can't save keys. App defaults still work |
+| Tracing | `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | No traces |
+
+Generate a Fernet key for `HARVIE_ENCRYPTION_KEY` with:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Keep this key stable. A replacement key can't decrypt keys that were saved earlier.
+
+<details>
+<summary><b>Troubleshooting</b></summary>
+
+| Symptom | Cause and fix |
+|---|---|
+| `RuntimeError: DATABASE_URL is not configured` | `DATABASE_URL` is empty in `.env` |
+| API returns `401 {"detail":"Invalid authenticated proxy."}` | `HARVIE_API_PROXY_SECRET` differs between `.env` and `frontend/.env.local`, or isn't set |
+| Frontend returns `503 HARVIE_API_PROXY_SECRET is not configured.` | Add the secret to `frontend/.env.local` and restart `npm run dev` |
+| Log line `Groq API key invalid - running on Gemini fallback` | `GROQ_API_KEY` is missing or rejected. Chat continues on Gemini |
+| Port 8000 already in use | `lsof -ti :8000 \| xargs kill` |
+| Stop or restart Postgres | `brew services stop postgresql@16` or `brew services restart postgresql@16` |
+
+</details>
+
+---
+
+## Environment variables
+
+### Backend: `.env` at the repository root
+
+| Variable | Required | Default | Purpose and where to get it |
+|---|:---:|---|---|
+| `DATABASE_URL` | ✅ | (none) | PostgreSQL URL, e.g. `postgresql://localhost:5432/harvie`. A `postgres://` URL from Render is normalized automatically |
+| `HARVIE_API_PROXY_SECRET` | ✅ | (none) | Shared secret checked on every request except `/health`. Generate it with `openssl rand -hex 32` |
+| `GROQ_API_KEY` | ✅ | (none) | Primary chat and quick-tier models. Get one at [console.groq.com/keys](https://console.groq.com/keys) |
+| `GOOGLE_API_KEY` | ✅ | (none) | Gemini fallback model, also used for session summaries. Get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| `GROQ_LLM_MODEL` | | `openai/gpt-oss-120b` | Deep-tier chat model |
+| `GROQ_QUICK_LLM_MODEL` | | `openai/gpt-oss-20b` | Quick-tier model for turns Jev marks `quick` |
+| `GOOGLE_LLM_MODEL` | | `gemini-3.5-flash` | Fallback model |
+| `COMPOSIO_API_KEY` | | (none) | Gmail, Calendar, Docs, Drive, Tasks, Slack, Stripe, and other connected apps. Get one from the [Composio dashboard](https://platform.composio.dev) |
+| `COMPOSIO_USER_ID` | | (none) | Fallback identity for local CLI use only. Web requests use the Clerk user ID |
+| `COMPOSIO_CACHE_DIR` | | `data/composio-cache` | Writable cache for the SDK and the app directory |
+| `SUPERMEMORY_API_KEY` | | (none) | Tier 3 long-term knowledge. Get one at [console.supermemory.ai](https://console.supermemory.ai) |
+| `TAVILY_API_KEY` | | (none) | `web_search` and `read_page`. Get one at [app.tavily.com](https://app.tavily.com) |
+| `TYPESAFE_API_KEY` | | (none) | Turns on the Jev gatekeeper (TypeSafe AI System One) |
+| `TYPESAFE_BASE_URL` | | `https://api.codiv.ai` | Jev API base URL |
+| `JEV_MODEL` / `JEV_FALLBACK_MODEL` | | `openjev-latest` / `laya-1.0` | Jev models, tried in order |
+| `JEV_ENABLED` | | `true` | `false` forces keyword gating |
+| `JEV_TIMEOUT_SECONDS` | | `2` | Per-call Jev timeout |
+| `HARVIE_ENCRYPTION_KEY` | | (none) | Fernet key needed to save personal model keys (BYOK) |
+| `HARVIE_CUSTOM_LLM_BASE_URLS` | | (none) | Comma-separated trusted HTTPS OpenAI-compatible base URLs for the **Custom provider** |
+| `HARVIE_ALLOWED_ORIGINS` | | (none) | Comma-separated CORS origins, only needed for direct browser access |
+| `HARVIE_USER_ID` | | (none) | Local identity for the CLI. Web requests use the Clerk user ID |
+| `SESSION_TTL_HOURS` | | `48` | Session threads older than this are deleted hourly. The welcome thread is kept |
+| `SESSION_CONTEXT_MAX_CHARS` | | `12000` | Session-context budget in the prompt |
+| `PERSONA_CONTEXT_MAX_CHARS` | | `3000` | Persona-context budget in the prompt |
+| `SUPERMEMORY_CONTEXT_LIMIT` | | `5` | Knowledge hits loaded per turn |
+| `OPEN_LOOP_CONTEXT_LIMIT` | | `5` | Open loops loaded per turn |
+| `ATTENTION_LOOKAHEAD_HOURS` | | `48` | Window for "due soon" attention items |
+| `TASK_WORKER_ENABLED` | | `true` | Background work lane |
+| `TASK_WORKER_POLL_SECONDS` | | `5` | Queue poll interval |
+| `TASK_MAX_CONCURRENT` | | `2` | Worker thread pool size |
+| `LOOP_ENABLED` | | `true` | Heartbeat, briefing, and session-cleanup scheduler |
+| `LOOP_HEARTBEAT_MINUTES` | | `30` | Heartbeat interval, with a minimum of 5 |
+| `LOOP_BRIEFING_HOUR` | | `7` | Morning briefing hour. The scheduler runs in **UTC** |
+| `LOOP_ACTIVE_USER_DAYS` | | `14` | Declared in config but not read yet. The heartbeat sweeps every user with a persona profile |
+| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | | (none) | LangSmith tracing, read by the LangSmith SDK. Get a key at [smith.langchain.com](https://smith.langchain.com) |
+| `LOG_LEVEL` | | `INFO` | Python log level |
+
+### Frontend: `frontend/.env.local`
+
+| Variable | Required | Default | Purpose and where to get it |
+|---|:---:|---|---|
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | ✅ | (none) | From [dashboard.clerk.com](https://dashboard.clerk.com) under **API Keys** |
+| `CLERK_SECRET_KEY` | ✅ | (none) | Same location as the publishable key |
+| `HARVIE_API_PROXY_SECRET` | ✅ | (none) | Must match the backend value |
+| `HARVIE_API_URL` | production only | `http://localhost:8000` in dev | Public backend URL, with no trailing slash |
+
+---
+
+## Architecture
+
+The browser never calls FastAPI directly. The Next.js route handler `app/api/harvie/[...path]` reads the Clerk session and forwards the request to the API. It adds the user ID and the shared secret as headers. FastAPI checks both before any route runs, then scopes every database row, checkpoint thread, Composio connection, and Supermemory container to that user.
+
+```mermaid
+flowchart LR
+    you(["You"])
+
+    subgraph FE["frontend/ · Next.js 15 + React 19"]
+        direction TB
+        pages["Pages<br/>/ landing · /app dashboard<br/>/sign-in · /sign-up"]
+        proxy["api/harvie/[...path]/route.ts<br/>adds x-harvie-user-id<br/>and x-harvie-proxy-secret"]
+        pages --> proxy
+    end
+
+    subgraph BE["harvie/ · FastAPI + LangGraph"]
+        direction TB
+        mw["api/main.py<br/>proxy-secret middleware"]
+        routes["api/routes/<br/>chat · sessions · memory · open-loops<br/>integrations · feed · tasks · api-keys"]
+        jev["core/jev.py<br/>Jev gate"]
+        agent["core/graph.py<br/>LangGraph agent"]
+        lanes["Background lanes<br/>tasks/runner.py · loops/scheduler.py<br/>memory/learning_worker.py"]
+        mw --> routes --> jev --> agent
+        routes --> lanes --> agent
+    end
+
+    subgraph DB["PostgreSQL"]
+        direction TB
+        ckpt[("LangGraph checkpoints<br/>Tier 2 session memory")]
+        tables[("persona_profiles · open_loops<br/>task_runs · feed_items · pending_actions<br/>event_snapshots · user_llm_keys · agent_state")]
+    end
+
+    subgraph EXT["External services"]
+        direction TB
+        clerk["Clerk<br/>auth"]
+        llms["Groq · Gemini<br/>+ BYOK providers"]
+        typesafe["TypeSafe AI<br/>Jev System One"]
+        composio["Composio<br/>Gmail · Calendar · Docs · Drive<br/>Tasks · Slack · Stripe · more"]
+        supermemory["Supermemory<br/>Tier 3 knowledge"]
+        tavily["Tavily<br/>web search"]
+        langsmith["LangSmith<br/>tracing"]
+    end
+
+    you --> pages
+    pages -. session .-> clerk
+    proxy --> mw
+    agent --> ckpt
+    routes --> tables
+    lanes --> tables
+    jev --> typesafe
+    agent --> llms
+    agent --> composio
+    agent --> supermemory
+    agent --> tavily
+    agent -. traces .-> langsmith
+```
+
+### Project structure
+
+```text
+Harvie/
+├── harvie/                         # Python backend package
+│   ├── __main__.py                 # `python -m harvie` → CLI (chat + `auth <app>`)
+│   ├── api/
+│   │   ├── main.py                 # FastAPI app, lifespan (DB, task worker, scheduler), proxy auth
+│   │   └── routes/                 # chat, greeting, session, memory, open_loops,
+│   │                               # integrations, feed, tasks, api_keys, health (+ profile helpers)
+│   ├── core/
+│   │   ├── graph.py                # LangGraph StateGraph, compiled with the Postgres checkpointer
+│   │   ├── state.py                # HarvieState (TypedDict)
+│   │   ├── jev.py                  # Jev gate: gate_turn(), select_sources(), keyword fallback
+│   │   ├── context.py              # Intent-led context assembly + attention items
+│   │   ├── prompts.py              # System prompt builder
+│   │   ├── llm.py                  # Groq deep/quick tiers, Gemini fallback, BYOK routing
+│   │   ├── llm_providers.py        # BYOK provider catalog + error classification
+│   │   ├── llm_keys.py             # Fernet-encrypted key storage
+│   │   ├── onboarding.py           # Scripted welcome flow (name → connections)
+│   │   ├── db.py                   # psycopg pool + schema creation
+│   │   ├── tool_registry.py        # Central tool registration
+│   │   ├── tracing.py              # LangSmith lane labels
+│   │   └── config.py · identity.py · turns.py · greeting.py
+│   ├── nodes/                      # One LangGraph node per file
+│   │   ├── load_context.py · checkup.py · generate_answer.py
+│   │   ├── tool_executor.py · persist.py
+│   │   └── _routing.py             # Conditional edges
+│   ├── memory/
+│   │   ├── tier1_persona.py · persona.py            # Tier 1: persona profile
+│   │   ├── tier2_session.py · conversation.py       # Tier 2: checkpointer, TTL cleanup, per-user lock
+│   │   ├── tier3_knowledge.py                       # Tier 3: Supermemory + knowledge tools
+│   │   ├── operational.py                           # Open loops store
+│   │   ├── feed.py · pending_actions.py             # Notices feed + approval queue
+│   │   └── learning_worker.py · persona_learning.py # Post-turn learning
+│   ├── tools/                      # ALL_TOOLS, APP_GROUPS, tools_for_decision(), open-loop tools
+│   ├── tasks/                      # Durable work lane: store.py (task_runs) + runner.py (TaskWorker)
+│   ├── loops/                      # scheduler.py, heartbeat.py, briefing.py
+│   ├── integrations/
+│   │   ├── catalog.py              # Curated connectors + allowlisted Composio actions
+│   │   ├── composio/               # Session manager + app directory
+│   │   ├── gmail/ · google_calendar/ · google_docs/ · google_drive/ · google_tasks/
+│   │   ├── slack/ · stripe/ · connected_apps/
+│   │   └── websearch/              # Tavily
+│   └── entrypoints/cli.py
+├── frontend/                       # Next.js 15 app
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── page.tsx            # Landing page (/)
+│   │   │   ├── app/page.tsx        # Dashboard (/app), redirects to sign-in when signed out
+│   │   │   ├── sign-in/ · sign-up/ # Clerk pages
+│   │   │   ├── api/harvie/[...path]/route.ts   # Authenticated proxy → FastAPI
+│   │   │   └── layout.tsx · providers.tsx      # ClerkProvider + React Query
+│   │   ├── components/             # Dashboard, conversation, command bar, sidebar, panels
+│   │   ├── lib/                    # api.ts client, side-navigation.ts (rail + settings order)
+│   │   ├── stores/                 # Zustand workspace store
+│   │   ├── types/
+│   │   └── middleware.ts           # clerkMiddleware()
+│   └── tests/                      # Node test runner via tsx
+├── tests/                          # pytest suite (needs a real PostgreSQL)
+├── docs/assets/                    # README artwork
+├── design/design.md                # Visual design direction
+├── render.yaml                     # Render blueprint (API + Postgres)
+├── requirements.txt
+└── .env.example
+```
+
+---
+
+## How the agent works
+
+### 1. A chat turn, end to end
+
+`POST /chat` (`harvie/api/routes/chat.py`) holds a per-user PostgreSQL advisory lock for the whole turn. It loads the session from its checkpoint and appends your message idempotently, keyed by `request_id`. Then it picks one of four paths:
+
+```mermaid
+flowchart TD
+    A["POST /chat<br/>via Next.js proxy"] --> B["conversation_lock()<br/>read checkpoint, append user turn"]
+    B --> C{"Scripted onboarding reply?<br/>plan_reply()"}
+    C -->|yes| R1["Welcome step reply<br/>name, connection cards"]
+    C -->|no| D{"Onboarding complete?"}
+    D -->|no| G
+    D -->|yes| J["Jev gate_turn()<br/>turn_kind · mode · relevant_apps<br/>needs_* · model_tier · learning flags"]
+    J -->|work| W["create_task() → task_runs<br/>instant 'On it' reply + task_id"]
+    J -->|status_check| S["Deterministic status<br/>tasks + due open loops, no LLM"]
+    J -->|chat| G["compiled_graph.invoke()<br/>LangGraph agent loop"]
+    G --> F["Connection cards, attention items<br/>ChatResponse"]
+    W --> L["spawn_learning()<br/>only if Jev flags a preference or commitment"]
+    F --> L
+```
+
+### 2. The LangGraph agent loop
+
+<p align="center">
+  <img src="docs/assets/agent-loop.svg" alt="Harvie LangGraph state graph: START → load_context → (run_daily_checkup) → generate_answer ⇄ tool_executor → persist_memory → END" width="100%" />
+</p>
+
+The graph in `harvie/core/graph.py` is compiled with a `PostgresSaver` checkpointer, so every node transition is persisted under `thread_id = "{user_id}:{session_id}"`.
+
+| Node | File | What it does |
+|---|---|---|
+| `load_context` | `nodes/load_context.py` | Reuses the route's Jev decision, or gates the turn itself. It builds context from the persona (Tier 1), the bounded session history (Tier 2), relevant open loops, and Supermemory hits (Tier 3) when `needs_knowledge` is set. Then it builds the system prompt and resets the tool loop state |
+| `run_daily_checkup` | `nodes/checkup.py` | Runs only when Jev sets `checkup` or a daily-checkup phrase matches. It fetches today's Google Calendar events and unread Gmail from the last day into `tool_results` |
+| `generate_answer` | `nodes/generate_answer.py` | Binds the quick-tier or deep-tier LLM to `tools_for_decision(jev_decision)`: Jev's relevant apps plus the always-on `knowledge` and `open_loops` groups, or every tool when Jev wasn't used. Then it invokes the model |
+| `tool_executor` | `nodes/tool_executor.py` | A LangGraph `ToolNode(ALL_TOOLS)` that runs the requested tool calls and appends `ToolMessage`s |
+| `persist_memory` | `nodes/persist.py` | Appends the assistant turn to `conversation_history`, linked to the user turn by `reply_to`, and stamps `session_updated_at` |
+
+<details>
+<summary><b>The same graph as Mermaid</b></summary>
+
+```mermaid
+flowchart TD
+    S(("START")) --> LC["load_context"]
+    LC -->|daily_checkup_needed| DC["run_daily_checkup"]
+    LC -->|otherwise| GA["generate_answer"]
+    DC --> GA
+    GA -->|"last message has tool_calls"| TE["tool_executor"]
+    TE --> GA
+    GA -->|"no tool_calls"| PM["persist_memory"]
+    PM --> E(("END"))
+```
+
+</details>
+
+### 3. Memory reads and writes during a turn
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as You
+    participant FE as Next.js proxy
+    participant API as FastAPI /chat
+    participant J as Jev gate
+    participant G as LangGraph
+    participant PG as PostgreSQL
+    participant SM as Supermemory
+    participant T as Tools
+    participant L as LLM
+
+    U->>FE: message
+    FE->>API: POST /chat with user id and proxy secret
+    API->>PG: advisory lock, read checkpoint, append user turn
+    API->>J: gate_turn(message, recent turns, loop titles)
+    J-->>API: turn_kind, mode, relevant_apps, model_tier
+    alt turn_kind is work
+        API->>PG: insert task_runs row
+        API-->>U: instant reply with task_id
+    else turn_kind is status_check
+        API->>PG: list tasks and due open loops
+        API-->>U: status summary, no LLM call
+    else chat
+        API->>G: invoke(user_input, jev_decision)
+        G->>PG: load_context reads persona, session, open loops
+        opt needs_knowledge
+            G->>SM: search(user_input)
+        end
+        loop while the model returns tool_calls
+            G->>L: generate_answer
+            L-->>G: tool_calls
+            G->>T: tool_executor runs Composio, Supermemory, open-loop, or Tavily tools
+            T-->>G: ToolMessages
+        end
+        G->>L: generate_answer
+        L-->>G: final answer
+        G->>PG: persist_memory writes the checkpoint
+        G-->>API: final state
+        API-->>U: answer, attention items, cards
+    end
+    API--)PG: spawn_learning saves persona fields, preferences, commitments
+```
+
+Learning runs on a daemon thread after the response is sent, only in the chat and work lanes, and only when Jev sets `has_preference_signal` or `has_commitment`. A row in `agent_state` makes it run at most once per `(user, request_id)`. Facts below a confidence of 0.78 are dropped, and raw conversation text is never copied into the persona.
+
+### 4. Background lanes
+
+```mermaid
+flowchart LR
+    subgraph WORK["Work lane · tasks/runner.py"]
+        direction TB
+        Q[("task_runs<br/>queued")] --> TW["TaskWorker<br/>claims with SKIP LOCKED"]
+        TW --> TG["Same LangGraph agent<br/>thread user:task-id"]
+        TG --> PR{"proposed_actions<br/>JSON block?"}
+        PR -->|no| DONE["completed"]
+        PR -->|yes| WA["waiting_approval"]
+    end
+
+    subgraph LOOPS["Proactive loops · loops/scheduler.py"]
+        direction TB
+        HB["Heartbeat<br/>every LOOP_HEARTBEAT_MINUTES"] --> SRC["Jev select_sources()<br/>calendar · gmail · tasks · stripe"]
+        SRC --> DIFF["Diff against event_snapshots<br/>+ due open loops"]
+        DIFF --> TRI{"Jev triage"}
+        BR["Morning briefing<br/>LOOP_BRIEFING_HOUR UTC"]
+        CL["Session cleanup<br/>hourly"]
+    end
+
+    WA --> PA[("pending_actions")]
+    TRI -->|draft| PA
+    TRI -->|track| OL[("open_loops")]
+    TRI -->|nudge| FEED[("feed_items")]
+    DONE --> FEED
+    WA --> FEED
+    OL --> FEED
+    BR --> FEED
+    PA --> UI["Notices page<br/>approve · edit · reject"]
+    FEED --> UI
+```
+
+- **Work lane.** Each task runs the standard graph on its own checkpoint thread with a background-task directive. Read-only tools run freely. Anything outbound is returned as a `proposed_actions` block and becomes a `pending_action`, and nothing is executed until you approve it through `POST /pending-actions/{id}/approve`.
+- **Heartbeat.** The heartbeat skips users who are in quiet hours (`proactive.quiet_hours`), who have disabled proactive nudges (`proactive.enabled`), or whose conversation lock is held by a chat turn or task. Feed items are deduplicated per finding.
+- **Briefing.** The briefing runs once a day at `LOOP_BRIEFING_HOUR` UTC. It is dated in the user's saved timezone and deduplicated per day. Turn it off with the `briefing.enabled` preference.
+
+---
+
+## Memory model
+
+| Layer | Stores | Backed by | Read | Written |
+|---|---|---|---|---|
+| **Tier 1 · Persona** | Name, role, projects, goals, working and communication style, timezone, preferences. Each field carries `source`, `confidence`, and `status` (`confirmed` or `inferred`) | `persona_profiles` (JSONB) | `load_context`, when `needs_persona` | Onboarding, learning worker |
+| **Tier 2 · Session** | `conversation_history`, the tool-loop `messages`, onboarding stage | LangGraph `PostgresSaver` checkpoints | `load_context`, newest turns within `SESSION_CONTEXT_MAX_CHARS` | `persist_memory`, chat route state writes |
+| **Tier 3 · Knowledge** | Durable facts, decisions, lessons, session summaries | Supermemory (`container_tag` = user ID) | `load_context` when `needs_knowledge`, and the `search_knowledge` tool | The `save_knowledge` tool and `POST /session/close` |
+| **Open loops** | Tasks, commitments, follow-ups, waiting items, unresolved questions | `open_loops` | Context and `attention_items` (overdue or due within `ATTENTION_LOOKAHEAD_HOURS`) | Open-loop tools, learned commitments, heartbeat `track` |
+| **Feed and approvals** | Nudges, briefings, task updates, proposed actions | `feed_items`, `pending_actions` | Notices page | Task worker, heartbeat, briefing |
+
+Open loops are stored separately from chat sessions, so they outlive expired sessions.
+
+---
+
+## Tools and integrations
+
+The executor registers every tool (`harvie/tools/__init__.py`). The model sees only the groups Jev selects for the turn.
+
+| Jev group | Tools | Backed by |
+|---|---|---|
+| `knowledge` *(always on)* | `search_knowledge`, `save_knowledge` | Supermemory |
+| `open_loops` *(always on)* | `list_open_loops_tool`, `create_open_loop_tool`, `update_open_loop_tool`, `complete_open_loop_tool`, `snooze_open_loop_tool` | PostgreSQL |
+| `gmail` | `gmail_send_email`, `gmail_search_emails`, `gmail_list_recent_emails`, `gmail_read_email`, `gmail_draft_email`, `gmail_reply_to_email`, `gmail_modify_email` | Composio |
+| `calendar` | `google_calendar_list_todays_events`, `google_calendar_list_events`, `google_calendar_get_event`, `google_calendar_create_event`, `google_calendar_update_event`, `google_calendar_delete_event`, `google_calendar_search_events` | Composio |
+| `docs` | `google_docs_search_documents`, `google_docs_read_document`, `google_docs_create_document` | Composio |
+| `drive` | `google_drive_find_files`, `google_drive_find_folders` | Composio |
+| `tasks` | `google_tasks_list_tasks`, `google_tasks_list_task_lists`, `google_tasks_create_task`, `google_tasks_update_task` | Composio |
+| `slack` | `slack_list_channels`, `slack_search_messages`, `slack_send_message` | Composio |
+| `stripe` *(read-only)* | `stripe_list_invoices`, `stripe_get_invoice`, `stripe_list_customers` | Composio |
+| `connected_apps` | `connected_apps_list`, `connected_app_find_tools`, `connected_app_run_tool` | Composio app directory |
+| `websearch` | `web_search`, `read_page` | Tavily |
+
+Composio actions are limited to the curated allowlist in `harvie/integrations/catalog.py`. Connections are scoped to the authenticated Clerk user. You can connect apps from **Connections** in the UI, or from the CLI:
+
+```bash
+python -m harvie auth gmail      # also: calendar | docs | drive | tasks | slack | stripe
+```
+
+### Model routing
+
+| Tier | Default | When it's used |
+|---|---|---|
+| Deep | Groq `GROQ_LLM_MODEL` (`openai/gpt-oss-120b`) | Default for every turn and for learning |
+| Quick | Groq `GROQ_QUICK_LLM_MODEL` (`openai/gpt-oss-20b`) | When the gate marks the turn `model_tier = quick`. The keyword fallback does this for short chat or answer messages under 80 characters |
+| Fallback | Gemini `GOOGLE_LLM_MODEL` (`gemini-3.5-flash`) | When the Groq call fails. Every fallback is tagged in LangSmith |
+| BYOK | The user's saved provider key | When a user has saved a key under **Settings → API Keys**. Errors from a personal key are reported to the user, and Harvie never silently switches credentials |
+
+---
+
+## API reference
+
+Every route except `/health` requires the `x-harvie-user-id` and `x-harvie-proxy-secret` headers. The browser gets them from the Next.js proxy at `/api/harvie/*`.
+
+| Area | Endpoints |
+|---|---|
+| Health | `GET /health` |
+| Chat | `POST /chat/start` · `POST /chat` · `POST /chat/connections/complete` · `GET /greeting` |
+| Sessions | `GET /sessions` · `POST /sessions` · `GET/PATCH/DELETE /sessions/{session_id}` · `POST /session/close` |
+| Memory | `GET /memory` |
+| Open loops | `GET/POST /open-loops` · `PATCH /open-loops/{loop_id}` · `POST /open-loops/{loop_id}/complete` · `POST /open-loops/{loop_id}/snooze` |
+| Integrations | `GET /integrations` · `GET /integrations/directory` · `GET /integrations/connected` · `GET /integrations/{toolkit}/status` · `POST /integrations/connect` |
+| Feed | `GET /feed` · `POST /feed/{item_id}/read` · `POST /feed/read-all` · `DELETE /feed/{item_id}` |
+| Approvals | `GET /pending-actions` · `POST /pending-actions/{action_id}/approve` · `POST /pending-actions/{action_id}/reject` · `PATCH /pending-actions/{action_id}` |
+| Tasks | `GET /tasks` · `GET /tasks/{task_id}` · `POST /tasks/{task_id}/cancel` |
+| Model keys | `GET /api-keys` · `PUT/DELETE /api-keys/{provider}` · `POST /api-keys/{provider}/test` · `GET/PUT /llm` |
+
+Call the API directly:
 
 ```bash
 curl -X POST http://localhost:8000/chat \
   -H "Content-Type: application/json" \
   -H "x-harvie-user-id: local_user" \
-  -H "x-harvie-proxy-secret: YOUR_HARVIE_API_PROXY_SECRET" \
+  -H "x-harvie-proxy-secret: $HARVIE_API_PROXY_SECRET" \
   -d '{"message":"hey harvie","session_id":null}'
 ```
 
-Close and summarize a session:
+Or chat in the terminal. Set `HARVIE_USER_ID`, plus `COMPOSIO_USER_ID` if you want connected tools, in `.env` first:
 
 ```bash
-curl -X POST http://localhost:8000/session/close \
-  -H "Content-Type: application/json" \
-  -H "x-harvie-user-id: local_user" \
-  -H "x-harvie-proxy-secret: YOUR_HARVIE_API_PROXY_SECRET" \
-  -d '{"session_id":"SESSION_ID_FROM_CHAT"}'
+python -m harvie
 ```
 
-The direct API endpoints require these proxy headers. The browser UI supplies them through the same-origin Next.js proxy.
+---
 
-## Bring your own model key
+## Testing
 
-Generate a Fernet key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
-Set it as `HARVIE_ENCRYPTION_KEY` in the backend `.env` and restart the API. The
-backend creates the necessary PostgreSQL tables at startup. Keep this secret
-stable; a replacement cannot decrypt existing keys. If it's lost, users can
-remove or replace their saved keys. App defaults don't require this secret.
-
-Open **Settings → API Keys**, choose a provider, paste a key, and select **Test
-connection** or **Save**. You can test before saving or test the stored key with
-an empty input. Automatic routing prefers a saved Groq key for the primary
-model and a saved Gemini key when Gemini acts as fallback. Choose **Use for chat**
-to explicitly select a saved provider for chat and background model calls.
-Harvie reports personal-key errors without switching credentials. Removing
-a selected key restores automatic routing.
-
-For **Custom provider**, set `HARVIE_CUSTOM_LLM_BASE_URLS` on the backend to a
-comma-separated list of trusted HTTPS OpenAI-compatible base URLs. The user
-chooses one and supplies a model ID with tool-calling support. Model requests
-and their conversation context go to that endpoint, so only allow endpoints
-you trust. Tests send one short completion and may count toward provider usage.
-
-The side-page order and placement are in `frontend/src/lib/side-navigation.ts`.
-
-## Run Tests
-
-With the project virtual environment activated and a disposable local PostgreSQL
-database created (for example `createdb harvie_test`):
+The backend suite runs against a real, disposable PostgreSQL database. `pytest` isn't in `requirements.txt`, so install it once inside the virtual environment:
 
 ```bash
+source .venv/bin/activate
+pip install pytest
+createdb harvie_test
+
 PYTHON_DOTENV_DISABLED=1 DATABASE_URL=postgresql://localhost:5432/harvie_test \
   HARVIE_API_PROXY_SECRET=test-secret python -m pytest tests/ -v
 ```
 
-The suite covers the Jev gate (fallback, parsing, tool subsetting), feed and
-pending-action stores, the durable task queue, API authentication and identity
-scoping, encrypted BYOK and provider error handling, preference learning rules,
-and the learning dedup guard. The command keeps development `.env` credentials
-and tracing settings out of the test process.
+`PYTHON_DOTENV_DISABLED=1` keeps your development `.env` credentials and tracing settings out of the test process. The suite covers the Jev gate (fallback, parsing, and tool subsetting), the feed, pending-action, and task stores, API authentication and identity scoping, encrypted BYOK and provider error handling, preference-learning rules, the learning dedup guard, LLM fallback, and tracing labels.
 
-Frontend checks: `cd frontend && npm test && npm run lint && npm run typecheck`.
-
-#kill the api- lsof -ti :8000 | xargs kill
-
-## Production Deployment (Render + Vercel)
-
-Harvie is designed to run the FastAPI service on **Render** and the Next.js frontend on **Vercel**.
-
-### Backend on Render
-- **Build Command**: `pip install -r requirements.txt`
-- **Start Command**: `uvicorn harvie.api.main:app --host 0.0.0.0 --port $PORT`
-- **Environment Variables**:
-  - `PORT`: Automatically provided by Render.
-  - `DATABASE_URL`: Automatically provided by the Render PostgreSQL add-on (configured in `render.yaml`).
-  - `HARVIE_API_PROXY_SECRET`: Shared secret used to authenticate requests forwarded from the Next.js proxy.
-  - `GROQ_API_KEY`: Groq API key for the primary LLM.
-  - `GOOGLE_API_KEY`: Google Gemini API key for fallback.
-  - `COMPOSIO_API_KEY`, `SUPERMEMORY_API_KEY`: As needed.
-  - `HARVIE_ALLOWED_ORIGINS`: (Optional) Comma-separated allowed origins if direct browser CORS is needed.
-
-A [`render.yaml`](render.yaml) Blueprint is included in the repository root.
-
-### Frontend on Vercel
-- **Root Directory**: `frontend`
-- **Environment Variables**:
-  - `HARVIE_API_URL`: **Required in production.** The public HTTPS URL of your Render backend (e.g., `https://harvie-api.onrender.com`), without trailing slash.
-  - `HARVIE_API_PROXY_SECRET`: Identical to the secret configured on Render.
-  - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`: Clerk publishable key.
-  - `CLERK_SECRET_KEY`: Clerk secret key.
-
-
-## Run The CLI
+Frontend checks:
 
 ```bash
-python -m harvie.entrypoints.cli
+cd frontend
+npm test && npm run lint && npm run typecheck
 ```
 
-## Package Layout
+---
 
-```text
-harvie/
-  core/          config, LLM, state, prompts, graph, Jev gatekeeper
-  memory/        persona, session, knowledge tiers; feed, pending actions, learning worker
-  nodes/         one LangGraph node per file
-  tools/         tool registry and Jev-driven per-turn tool subsetting
-  tasks/         durable background work queue and runner (the work lane)
-  loops/         heartbeat observer, morning briefing, scheduler
-  integrations/  Composio-backed connectors plus Tavily web search
-  api/           FastAPI app and routes
-  entrypoints/   CLI entrypoint
-```
+## Deployment
+
+Harvie is set up to run the API on **Render** and the web app on **Vercel**.
+
+**Backend on Render.** The [`render.yaml`](render.yaml) blueprint provisions the `harvie-backend` web service and the `harvie-db` PostgreSQL database.
+
+- Build command: `pip install -r requirements.txt`
+- Start command: `uvicorn harvie.api.main:app --host 0.0.0.0 --port $PORT`
+- `DATABASE_URL` is wired from the database, and `HARVIE_API_PROXY_SECRET` is generated for you.
+- Set `GROQ_API_KEY`, `GOOGLE_API_KEY`, `SUPERMEMORY_API_KEY`, `COMPOSIO_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `HARVIE_ALLOWED_ORIGINS`, and the `LANGSMITH_*` values in the Render dashboard.
+
+**Frontend on Vercel.**
+
+- Set the root directory to `frontend`.
+- Set `HARVIE_API_URL` (required in production) to the Render URL, with no trailing slash.
+- Set `HARVIE_API_PROXY_SECRET` to the same value Render generated.
+- Set `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY`.
+
+---
+
+<div align="center">
+<sub>Built with LangGraph, FastAPI, Next.js, and PostgreSQL · Side-page order lives in <code>frontend/src/lib/side-navigation.ts</code></sub>
+</div>
