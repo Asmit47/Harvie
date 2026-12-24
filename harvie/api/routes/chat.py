@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Any, List, Optional, cast
 import json
 import logging
+import re
 import time
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -15,6 +16,8 @@ from harvie.api.routes.session import SessionDetail, create_session, get_session
 from harvie.core.graph import compiled_graph
 from harvie.core.identity import get_request_user_id
 from harvie.core.jev import gate_turn
+from harvie.core.routing import handoff_context
+from harvie.tasks.runner import task_worker
 from harvie.core.llm_providers import ProviderKeyError
 from harvie.core.onboarding import WELCOME_SESSION_ID, completion_update, initial_state, normalize_onboarding_stage, plan_reply
 from harvie.core.state import HarvieState
@@ -169,108 +172,23 @@ def extract_connection_request(result: dict, tool_results: List[str]) -> Connect
     return None
 
 
-def extract_cards_from_result(user_input: str, answer: str, tool_results: List[str]) -> List[CardDTO]:
-    cards: List[CardDTO] = []
+def approval_cards(result: dict) -> list[CardDTO]:
+    """Only stored proposals are reflected as actions in the UI."""
     ts = time.strftime("%H:%M")
-    query = user_input.lower()
-
-    # 1. MCP / Tool execution card
-    if tool_results:
-        summary = " ".join(tool_results[:2])
-        if len(summary) > 120:
-            summary = summary[:117] + "..."
-        cards.append(
-            CardDTO(
-                id=f"mcp-{int(time.time()*1000)}",
-                type="mcp",
-                title="MCP Execution Output",
-                time=f"Completed • {ts}",
-                context=summary or "Executed model context protocol tool.",
-                badge="MCP Output",
-                priority="high",
-                zone="right",
-                timestamp=ts,
-            )
+    return [
+        CardDTO(
+            id=f"approval-{action_id}",
+            type="task",
+            title="Approval needed",
+            time=ts,
+            context="Review the proposed action in Notices.",
+            badge="Awaiting approval",
+            priority="medium",
+            zone="right",
+            timestamp=ts,
         )
-
-    # 2. Calendar / Meeting detection
-    if any(k in query or k in answer.lower() for k in ["meeting", "calendar", "schedule", "sync", "call", "appointment"]):
-        # Extract potential time or title
-        cards.append(
-            CardDTO(
-                id=f"cal-{int(time.time()*1000)}",
-                type="calendar",
-                title="Scheduled Event / Sync",
-                time=ts,
-                context=answer[:140] if len(answer) > 140 else answer,
-                badge="Calendar",
-                priority="high",
-                zone="left",
-                timestamp=ts,
-            )
-        )
-
-    # 3. Task / Todo detection
-    if any(k in query or k in answer.lower() for k in ["task", "todo", "action", "remind", "follow-up", "deploy", "review"]):
-        cards.append(
-            CardDTO(
-                id=f"task-{int(time.time()*1000)}",
-                type="task",
-                title="Action Item / Task",
-                time="Today",
-                context=answer[:140] if len(answer) > 140 else answer,
-                badge="Action Item",
-                priority="medium",
-                zone="right",
-                timestamp=ts,
-            )
-        )
-
-    # 4. Email / Draft detection
-    if any(k in query or k in answer.lower() for k in ["email", "mail", "draft", "message"]):
-        cards.append(
-            CardDTO(
-                id=f"mail-{int(time.time()*1000)}",
-                type="email",
-                title="Email / Message Draft",
-                time="Drafted",
-                context=answer[:140] if len(answer) > 140 else answer,
-                badge="Email Draft",
-                priority="high",
-                zone="right",
-                timestamp=ts,
-            )
-        )
-
-    # 5. Demo / Test cards fallback if requested
-    if not cards and any(k in query for k in ["demo", "card", "cards", "test"]):
-        cards.extend([
-            CardDTO(
-                id=f"demo-1-{int(time.time()*1000)}",
-                type="calendar",
-                title="Design Sync: Harvie Spatial UI",
-                time="2:30 PM • 45m",
-                context="Discussion on spring physics & backend API integration.",
-                badge="Upcoming",
-                priority="high",
-                zone="left",
-                timestamp=ts,
-            ),
-            CardDTO(
-                id=f"demo-2-{int(time.time()*1000)}",
-                type="task",
-                title="Deploy Next.js AppShell",
-                time="Due Today",
-                context="Push spatial layout & LangGraph API endpoints.",
-                badge="Action Item",
-                priority="high",
-                zone="right",
-                timestamp=ts,
-            ),
-        ])
-
-    return cards
-
+        for action_id in dict.fromkeys(result.get("approvals", []))
+    ]
 
 def _ensure_welcome(persona: dict, timezone: str | None = None) -> str:
     state = read_state(WELCOME_SESSION_ID)
@@ -325,13 +243,14 @@ def _chat_response(session_id: str, request: ChatRequest, replies: list[dict], r
     connection = extract_connection_request(result, tool_results)
     return ChatResponse(
         answer=answer,
+        task_id=replies[0].get("task_id") if replies else None,
         session_id=session_id,
         session=get_session(session_id),
         profile=profile_response(),
         response_source=replies[0].get("source", "llm") if replies else "llm",
         attention_items=result.get("attention_items") or [],
         open_loop_ids=[item["id"] for item in result.get("response_context", {}).get("relevant_open_loops", [])],
-        cards=extract_cards_from_result(request.message, answer, tool_results) if result else [],
+        cards=approval_cards(result),
         has_tool_calls=bool(tool_results or any(getattr(message, "tool_calls", None) for message in result.get("messages", []))),
         connection_request=connection,
     )
@@ -377,14 +296,21 @@ def _plan_trace_outputs(plan: dict) -> dict:
 
 
 @traceable(
-    name="harvie:status_check",
+    name="harvie:chat_progress",
     run_type="chain",
     process_inputs=_message_trace_inputs,
     process_outputs=_plan_trace_outputs,
 )
-def _status_check_reply(request: ChatRequest) -> dict:
+def _progress_reply(request: ChatRequest) -> dict:
     """Deterministic progress answer over tasks and tracked loops - no LLM."""
     tasks = list_tasks(get_request_user_id() or "", include_inactive=False, limit=5)
+    topic = re.search(r"updates? on (?:my |that |the )?(.+)", request.message.strip(" ?."), re.I)
+    if topic:
+        query = topic.group(1).casefold()
+        tasks = [t for t in list_tasks(get_request_user_id() or "", include_inactive=True, limit=100)
+                 if query in t["title"].casefold()]
+        if len(tasks) > 1:
+            return {"turns": [assistant_turn("Which task do you mean? " + " or ".join(t["title"] for t in tasks[:3]), source="system")]}
     lines = []
     for task in tasks:
         status = task["status"].replace("_", " ")
@@ -394,6 +320,10 @@ def _status_check_reply(request: ChatRequest) -> dict:
         detail = summary or last_step or "in progress"
         lines.append(f"- **{task['title']}** - {status}: {detail[:220]}")
     due = attention_open_loops()
+    if topic:
+        due = [item for item in due if query in item["title"].casefold()]
+        if not tasks and not due:
+            return {"turns": [assistant_turn("I couldn’t find a matching tracked task or due follow-up.", source="system")]}
     if due:
         due_lines = ", ".join(loop["title"] for loop in due[:4])
         lines.append(f"- Due soon: {due_lines}")
@@ -410,8 +340,10 @@ def _status_check_reply(request: ChatRequest) -> dict:
     process_inputs=_message_trace_inputs,
     process_outputs=_plan_trace_outputs,
 )
-def _delegate_work_reply(session_id: str, request: ChatRequest, decision: dict) -> dict:
+def _delegate_work_reply(session_id: str, request: ChatRequest, decision: dict, handoff: dict) -> dict:
     """Queue the objective on the work lane and answer immediately."""
+    if not task_worker.running:
+        return {"turns": [assistant_turn("Background Work is unavailable. No job was queued.", source="system")]}
     title = request.message.strip()
     title = title[0].upper() + title[1:] if title else "Background task"
     task = create_task(
@@ -421,11 +353,11 @@ def _delegate_work_reply(session_id: str, request: ChatRequest, decision: dict) 
         origin_session_id=session_id,
         request_id=request.request_id,
         jev_decision=decision,
+        handoff=handoff,
     )
     reply = assistant_turn(
-        f"On it - I've picked up \"{task['title']}\" and I'm working on it in the background. "
-        "Keep chatting whenever you like; ask me 'what's the update' anytime, and I'll flag you here the moment it's done "
-        "(anything that sends or changes things will wait for your approval).",
+        f'Background task “{task["title"]}” is {task["status"].replace("_", " ")}. '
+        "Ask for an update any time. External changes will wait for your approval in Notices.",
         source="system",
         task_id=task["id"],
     )
@@ -468,6 +400,7 @@ def _chat_locked(request: ChatRequest) -> ChatResponse:
             session_id=session_id,
             request_id=request_id,
         )
+        request = request.model_copy(update={"request_id": request_id})
         turn_id = f"user:{request_id}"
         history = list(state.get("conversation_history", []))
         previous = next((turn for turn in history if turn.get("id") == turn_id), None)
@@ -500,37 +433,32 @@ def _chat_locked(request: ChatRequest) -> ChatResponse:
             flush_profile_update(session_id, state)
             return _chat_response(session_id, request, replies)
 
-        # Gate the turn before the graph: Jev decides kind, apps, context, tier.
-        # Onboarding turns always stay on the plain chat path.
-        decision = None
-        if persona["onboarding_complete"]:
+        # Resume the saved decision before routing. A retry must not queue new work.
+        thread_config = cast(RunnableConfig, get_thread_config(session_id))
+        resume = bool(previous and state.get("chat_request_id") == request_id
+                      and compiled_graph.get_state(thread_config).next)
+        decision = state.get("jev_decision") if resume else None
+        if persona["onboarding_complete"] and not resume:
             decision = gate_turn(
                 request.message,
-                session_summary=_jev_state_summary(state),
+                session_summary=_jev_state_summary({**state, "conversation_history": history[:-1]}),
                 loop_titles=[loop["title"] for loop in (state.get("response_context", {}) or {}).get("relevant_open_loops", [])],
             ).to_state()
-
+            annotate_current_run(jev_decision=decision)
             if decision["turn_kind"] == "work":
-                plan = _delegate_work_reply(session_id, request, decision)
-                replies = [{**turn, "reply_to": turn_id} for turn in plan.pop("turns")]
-                state = write_state(session_id, {**plan, "conversation_history": history + replies})
-                flush_profile_update(session_id, state)
-                response = _chat_response(session_id, request, replies)
-                response.task_id = plan.get("task_id")
-                spawn_learning(get_request_user_id() or "", request_id, request.message, decision)
-                return response
-
-            if decision["turn_kind"] == "status_check":
-                plan = _status_check_reply(request)
-                replies = [{**turn, "reply_to": turn_id} for turn in plan.pop("turns")]
-                state = write_state(session_id, {**plan, "conversation_history": history + replies})
-                flush_profile_update(session_id, state)
+                plan = _delegate_work_reply(session_id, request, decision, handoff_context(state, request.message))
+            elif decision.get("progress"):
+                plan = _progress_reply(request)
+            else:
+                plan = None
+            if plan:
+                replies = [{**turn, "reply_to": turn_id} for turn in plan["turns"]]
+                write_state(session_id, {"conversation_history": history + replies})
+                if plan.get("task_id"):
+                    spawn_learning(get_request_user_id() or "", request_id, request.message, decision)
                 return _chat_response(session_id, request, replies)
 
         try:
-            thread_config = cast(RunnableConfig, get_thread_config(session_id))
-            snapshot = compiled_graph.get_state(thread_config)
-            resume = previous and state.get("chat_request_id") == request_id and snapshot.next
             graph_input: HarvieState = {"user_input": request.message, "chat_request_id": request_id}
             if decision:
                 graph_input["jev_decision"] = decision

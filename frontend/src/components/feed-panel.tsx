@@ -1,9 +1,10 @@
 'use client';
 
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, Check, X } from 'lucide-react';
 import { SideEmpty, SideError, SideLoading, StatusPill } from '@/components/side-page';
-import { api, type FeedItem } from '@/lib/api';
+import { api, type FeedItem, type PendingAction } from '@/lib/api';
 
 export function FeedPanel({ userId }: { userId: string }) {
   const queryClient = useQueryClient();
@@ -34,6 +35,7 @@ export function FeedPanel({ userId }: { userId: string }) {
 
   return (
     <section aria-labelledby="notices-recent" className="space-y-3">
+      <ActionReviews userId={userId} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <h2 id="notices-recent" className="side-section-title">Recent activity</h2>
@@ -102,5 +104,72 @@ function FeedRow({ item, busy, onRead, onDismiss }: {
         </button>
       </div>
     </li>
+  );
+}
+
+function ActionReviews({ userId }: { userId: string }) {
+  const client = useQueryClient();
+  const queryKey = ['pending-actions', userId];
+  const actions = useQuery({ queryKey, queryFn: api.getPendingActions, refetchInterval: 30_000 });
+  const decision = useMutation({
+    mutationFn: ({ action, choice, args }: {
+      action: PendingAction; choice: 'approve' | 'reject' | 'edit'; args?: Record<string, unknown>;
+    }) => {
+      if (choice === 'edit' && args) return api.editPendingAction(action.id, action.version, args);
+      if (choice === 'reject') return api.rejectPendingAction(action.id, action.version);
+      if (choice !== 'approve') throw new Error('Missing edit');
+      return api.approvePendingAction(action.id, action.version);
+    },
+    onSettled: () => client.invalidateQueries({ queryKey }),
+  });
+  const result = decision.data;
+  return (
+    <>
+      {actions.isError && <SideError onRetry={() => void actions.refetch()}>Couldn’t load approvals.</SideError>}
+      {decision.isError && <SideError>Refresh Notices and check the destination before trying again.</SideError>}
+      {result && <p role="status" className="text-sm text-zinc-300">
+        {result.status === 'pending' ? 'Changes saved. Review before approving.' :
+          result.status === 'rejected' ? 'Rejected.' :
+          result.execution_status === 'verified' ? 'Action completed.' :
+          result.execution_status === 'failed' ? 'Action failed. Check the connection and details.' :
+          'Outcome uncertain. Check the destination before trying again.'}
+      </p>}
+      {actions.data?.map(action => (
+        <Review key={action.id + action.version} action={action} busy={decision.isPending}
+          decide={(choice, args) => decision.mutate({ action, choice, args })} />
+      ))}
+    </>
+  );
+}
+
+function Review({ action, busy, decide }: {
+  action: PendingAction; busy: boolean;
+  decide: (choice: 'approve' | 'reject' | 'edit', args?: Record<string, unknown>) => void;
+}) {
+  const original = JSON.stringify(action.arguments, null, 2);
+  const [value, setValue] = useState(original);
+  const [invalid, setInvalid] = useState(false);
+  function save() {
+    try {
+      const args = JSON.parse(value);
+      if (!args || Array.isArray(args) || typeof args !== 'object') throw new Error();
+      decide('edit', args);
+    } catch { setInvalid(true); }
+  }
+  return (
+    <section className="side-surface space-y-3 p-4">
+      <h3 className="side-section-title">Review {action.kind}</h3>
+      <p className="text-sm text-zinc-400">{action.app} · {action.tool} {action.account}</p>
+      <textarea aria-label="Action details" className="w-full rounded border border-white/15 p-2 font-mono text-xs"
+        rows={Math.min(12, original.split('\n').length + 1)} value={value} disabled={busy}
+        onChange={event => { setInvalid(false); setValue(event.target.value); }} />
+      {invalid && <p role="alert">Enter a valid JSON object.</p>}
+      <div className="flex gap-2">
+        {value === original ?
+          <button className="side-button" disabled={busy} onClick={() => decide('approve')}>Approve and run</button> :
+          <button className="side-button" disabled={busy} onClick={save}>Save for review</button>}
+        <button className="side-button side-button-quiet" disabled={busy} onClick={() => decide('reject')}>Reject</button>
+      </div>
+    </section>
   );
 }

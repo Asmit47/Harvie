@@ -5,12 +5,27 @@ from datetime import datetime, timedelta, timezone
 from langgraph.checkpoint.postgres import PostgresSaver
 
 from harvie.core.config import settings
+from harvie.core.budget import clip, count
 from harvie.core.db import pool
 from harvie.core.tracing import lane_traceable
 
 logger = logging.getLogger(__name__)
 
-checkpointer = PostgresSaver(pool)
+class HarvieSaver(PostgresSaver):
+    """Resume checkpoints paused immediately before the retired checkup."""
+    def get_tuple(self, config):
+        saved = super().get_tuple(config)
+        old = "branch:to:run_daily_checkup"
+        new = "branch:to:generate_answer"
+        if saved and old in saved.checkpoint["channel_values"]:
+            for field in ("channel_values", "channel_versions"):
+                channels = saved.checkpoint[field]
+                if old in channels:
+                    channels[new] = channels.pop(old)
+        return saved
+
+
+checkpointer = HarvieSaver(pool)
 
 
 def generate_session_id() -> str:
@@ -70,20 +85,23 @@ def get_tier2_context(state: dict) -> str:
 
     # The welcome thread can live indefinitely. Bound model context using its
     # newest turns, while keeping the complete transcript in the checkpoint.
-    prefix = "\n".join(parts)[: limit // 2]
+    prefix = clip("\n".join(parts)[:limit // 2], 300)
     heading = "Recent conversation:"
     omitted = "... [older turns omitted]"
     budget = max(0, limit - len(prefix) - len(heading) - len(omitted) - 3)
+    tokens_left = 1300 - count(prefix)
     recent = []
     for turn in reversed(history):
         label = "You" if turn.get("role") == "user" else "Harvie"
         line = f"  [{label}]: {turn.get('content', '')}"
-        if len(line) + 1 > budget:
-            if not recent and budget > 20:
-                recent.append(line[: budget - 16] + "... [truncated]")
+        token_size = count(line) + 1
+        if len(line) + 1 > budget or token_size > tokens_left:
+            if budget > 24 and tokens_left > 24:
+                recent.append(clip(line[:budget - 16], tokens_left - 12) + " [truncated]")
             break
         recent.append(line)
         budget -= len(line) + 1
+        tokens_left -= token_size
     recent.reverse()
     lines = ([prefix] if prefix else []) + [heading]
     if len(recent) < len(history):

@@ -115,17 +115,17 @@ def _active_user_ids() -> list[str]:
 
 
 def _try_user_lock(user_id: str):
-    """Take the conversation advisory lock without waiting.
+    """Take a heartbeat-only advisory lock without waiting.
 
-    Returns an open connection holding the lock, or None when a chat turn or
-    task is already working with this user.
+    Returns an open connection holding the lock, or None when another sweep
+    is checking this user.
     """
     try:
         from psycopg import connect
 
         conn = connect(settings.NORMALIZED_DATABASE_URL, autocommit=True)
         with conn.cursor() as cur:
-            cur.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (f"harvie:conversation:{user_id}",))
+            cur.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (f"harvie:heartbeat:{user_id}",))
             locked = bool(cur.fetchone()[0])
         if locked:
             return conn
@@ -367,7 +367,7 @@ def run_heartbeat_sweep() -> int:
     for user_id in _active_user_ids():
         conn = _try_user_lock(user_id)
         if conn is None:
-            continue  # a chat turn or task holds the conversation; skip silently
+            continue  # another sweep owns this user
         token = set_request_user_id(user_id)
         try:
             with tracing_context(tags=["heartbeat"], metadata={"lane": "heartbeat", "user_id": user_id}):

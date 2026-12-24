@@ -35,8 +35,7 @@ def write_state(session_id: str, values: dict, *, preserve_pending: bool = False
         # Attribute a metadata write to a predecessor of the pending node, so
         # an OAuth confirmation doesn't terminate a suspended tool/answer loop.
         update_node = {
-            "run_daily_checkup": "load_context",
-            "generate_answer": "run_daily_checkup",
+            "generate_answer": "load_context",
             "tool_executor": "generate_answer",
             "persist_memory": "generate_answer",
         }.get(next_node, update_node)

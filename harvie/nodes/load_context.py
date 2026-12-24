@@ -1,8 +1,7 @@
 from harvie.core.context import build_context
 from harvie.core.jev import gate_turn
 from harvie.core.prompts import build_system_prompt
-from harvie.core.state import HarvieState, _matches_any
-from harvie.core.config import settings
+from harvie.core.state import HarvieState
 from harvie.core.onboarding import llm_guidance
 from harvie.core.turns import user_turn
 
@@ -42,8 +41,11 @@ def load_context(state: HarvieState) -> HarvieState:
         "attention_items": context["attention_items"],
         "jev_decision": decision,
         "messages": [],
+        "tool_calls_used": 0,
+        "tool_failures": [],
+        "incomplete_reason": "",
+        "approvals": [],
         "tool_results": [],
         "answer": "",
         "final_answer": "",
-        "daily_checkup_needed": decision.get("checkup") or _matches_any(user_input, settings.DAILY_CHECKUP_PHRASES),
     }

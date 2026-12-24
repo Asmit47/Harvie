@@ -1,6 +1,7 @@
 """PostgreSQL connection pool lifecycle and schema management."""
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 from typing import Generator
 
@@ -48,9 +49,27 @@ def is_pool_open() -> bool:
     return not pool.closed
 
 
+_transaction = ContextVar("harvie_transaction", default=None)
+
+
+@contextmanager
+def transaction():
+    """Group synchronous store writes. Never hold this across remote calls."""
+    with get_db_connection() as conn, conn.transaction():
+        token = _transaction.set(conn)
+        try:
+            yield conn
+        finally:
+            _transaction.reset(token)
+
+
 @contextmanager
 def get_db_connection() -> Generator[Connection[DictRow], None, None]:
     """Yield a connection from the pool, ensuring the pool is open."""
+    current = _transaction.get()
+    if current is not None:
+        yield current
+        return
     open_pool()
     with pool.connection() as conn:
         yield conn
@@ -141,6 +160,12 @@ def init_db(conninfo: str | None = None) -> None:
                     UNIQUE(user_id, provider, external_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS tool_pages (
+                    ref TEXT PRIMARY KEY, user_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+                    payload TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_tool_page_expiry ON tool_pages(expires_at);
+
                 CREATE TABLE IF NOT EXISTS task_runs (
                     id VARCHAR(64) PRIMARY KEY,
                     user_id VARCHAR(128) NOT NULL,
@@ -195,6 +220,10 @@ def init_db(conninfo: str | None = None) -> None:
                     updated_at TEXT NOT NULL,
                     decided_at TEXT
                 );
+                ALTER TABLE pending_actions ADD COLUMN IF NOT EXISTS account TEXT;
+                ALTER TABLE pending_actions ADD COLUMN IF NOT EXISTS execution_status TEXT;
+                ALTER TABLE task_runs ADD COLUMN IF NOT EXISTS attempt_id TEXT;
+                ALTER TABLE task_runs ADD COLUMN IF NOT EXISTS handoff JSONB;
                 CREATE INDEX IF NOT EXISTS idx_pending_actions_user ON pending_actions(user_id, status, created_at);
                 """
             )

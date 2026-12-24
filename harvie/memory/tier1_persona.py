@@ -1,3 +1,5 @@
+import re
+
 from harvie.core.config import settings
 from harvie.memory.persona import get_persona, persona_values
 
@@ -28,7 +30,7 @@ def format_persona(data: dict) -> str:
         "communication_style": "Communication style",
         "tools": "Tools",
         "timezone": "Timezone",
-        "custom_notes": "Notes",
+        "notes": "Notes",
     }
     for key, label in field_labels.items():
         value = data.get(key)
@@ -45,5 +47,20 @@ def format_persona(data: dict) -> str:
 
 
 def get_tier1_context(user_input: str) -> str:
-    """Return the deterministic, always-on persona context."""
-    return format_persona(load_persona())
+    data = load_persona()
+    fields = {"name", "assistant_name", "communication_style"}
+    patterns = {
+        "timezone": r"time|meeting|today|tomorrow|schedule|calendar|deadline",
+        "job": r"role|job|career|work|bio",
+        "goals": r"goal|plan|priorit",
+        "current_projects": r"project|work|focus|priorit",
+        "motivations": r"motivat|career|goal",
+        "working_style": r"work|plan|prefer",
+        "decision_making_style": r"decid|decision|compare",
+        "notes": r"notes|remember",
+    }
+    fields.update(k for k, pattern in patterns.items() if re.search(pattern, user_input, re.I))
+    if re.search(r"what do you know about me|my profile", user_input, re.I):
+        fields.update(data)
+    selected = {k: v for k, v in data.items() if k in fields}
+    return format_persona(selected) if selected else ""

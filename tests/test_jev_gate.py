@@ -15,13 +15,13 @@ def test_fallback_without_key_is_keyword_based(monkeypatch):
 def test_fallback_maps_apps_from_keywords():
     decision = _fallback_decision("search my email from alice about the invoice")
     assert "gmail" in decision.relevant_apps
-    assert "stripe" in decision.relevant_apps
+    assert "stripe" not in decision.relevant_apps
     assert "calendar" not in decision.relevant_apps
 
 
-def test_fallback_marks_checkup_phrase():
+def test_explicit_briefing_uses_selected_tools():
     decision = _fallback_decision("give me the daily briefing")
-    assert decision.checkup is True
+    assert decision.relevant_apps == {"gmail", "calendar"}
 
 
 def test_fallback_detects_commitments():
@@ -91,23 +91,27 @@ def test_gate_turn_ignores_malformed_answers(monkeypatch):
 
 
 def test_decision_to_state_roundtrip():
-    decision = JevTurnDecision(relevant_apps={"gmail"}, checkup=True)
+    decision = JevTurnDecision(relevant_apps={"gmail"}, progress=True)
     state = decision.to_state()
     assert state["relevant_apps"] == ["gmail"]
-    assert state["checkup"] is True
+    assert state["progress"] is True
 
 
-def test_tools_for_decision_without_jev_returns_all():
-    assert tools_for_decision({"source": "fallback"}) is ALL_TOOLS
-    assert tools_for_decision(None) is ALL_TOOLS
+def test_tools_for_fallback_are_scoped():
+    assert not tools_for_decision({"source": "fallback"})
+    assert not tools_for_decision(None)
+    schedule = _fallback_decision("What is on my schedule today?").to_state()
+    names = {tool.name for tool in tools_for_decision(schedule, "What is on my schedule today?")}
+    assert "google_calendar_list_todays_events" in names
+    assert all(name.startswith("google_calendar_") for name in names)
 
 
-def test_tools_for_decision_subsets_by_apps():
-    tools = tools_for_decision({"source": "jev", "relevant_apps": ["gmail"]})
-    names = {tool.name for tool in tools}
-    assert names  # core apps always included
-    assert all(name.startswith(("gmail", "search_knowledge", "save_knowledge", "list_open_loops", "create_open_loop", "update_open_loop", "complete_open_loop", "snooze_open_loop")) for name in names)
-    assert "google_calendar_create_event" not in names
+def test_selected_write_matches_intent():
+    decision = {"source": "jev", "relevant_apps": ["gmail"]}
+    names = {t.name for t in tools_for_decision(decision, "Search Gmail")}
+    assert "gmail_search_emails" in names and "gmail_send_email" not in names
+    names = {t.name for t in tools_for_decision(decision, "Send email to Ada")}
+    assert "gmail_send_email" in names and "gmail_modify_email" not in names
 
 
 def test_every_group_resolves_to_registered_tools():

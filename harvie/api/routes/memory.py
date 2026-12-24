@@ -1,10 +1,10 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import List
 import time
 
 from harvie.memory.tier1_persona import load_persona
-from harvie.memory.tier3_knowledge import knowledge_base
+from harvie.memory.tier3_knowledge import knowledge_base, MemoryUnavailable
 
 router = APIRouter()
 
@@ -48,14 +48,17 @@ def get_memory() -> MemoryResponse:
 
     # 2. Supermemory / Knowledge Base
     if knowledge_base.enabled:
-        kb_items = knowledge_base.search("user preferences decisions", limit=5)
+        try:
+            kb_items = knowledge_base.search("user preferences decisions", limit=5)
+        except MemoryUnavailable:
+            raise HTTPException(status_code=503, detail="Saved memory is unavailable.") from None
         for idx, item in enumerate(kb_items):
             memories.append(
                 MemoryEntryDTO(
-                    id=f"mem-kb-{idx}",
+                    id=str(item.get("id") or f"mem-kb-{idx}"),
                     category="Knowledge Base",
                     fact=item.get("content", ""),
-                    timestamp=ts,
+                    timestamp=item.get("updated_at") or "",
                 )
             )
 

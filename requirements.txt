@@ -20,3 +20,4 @@ pydantic
 composio
 apscheduler
 typesafe-sdk
+tiktoken>=0.8

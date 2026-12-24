@@ -88,3 +88,24 @@ test('API key save exposes actionable backend errors', async (t) => {
     error instanceof ApiError && error.status === 503 && error.message.includes('HARVIE_ENCRYPTION_KEY')
   ));
 });
+
+test('Notices displays the reviewed operation and its exact arguments', () => {
+  const panel = renderPage(<FeedPanel userId={userId} />, [
+    [['feed', userId], { items: [], unread_count: 0 }],
+    [['pending-actions', userId], [{
+      id: 'action-1',
+      version: 'revision-1',
+      status: 'pending',
+      kind: 'Send email',
+      app: 'gmail',
+      tool: 'GMAIL_SEND_EMAIL',
+      account: 'test-account',
+      arguments: { subject: 'Reviewed subject' },
+    }]],
+  ]);
+  assert.match(panel, /Review Send email/);
+  assert.match(panel, /Reviewed subject/);
+  assert.match(panel, /test-account/);
+  assert.match(panel, /Approve and run/);
+  assert.match(panel, /Reject/);
+});

@@ -26,7 +26,20 @@ def ask_harvie(user_input: str, session_id: str | None = None) -> str:
         user_id=get_request_user_id() or settings.HARVIE_USER_ID,
         session_id=sid,
     )
-    result = compiled_graph.invoke({"user_input": user_input}, config=config)
+    from harvie.core.jev import gate_turn
+    from harvie.core.routing import handoff_context
+    from harvie.api.routes.chat import ChatRequest, _delegate_work_reply, _progress_reply
+    from uuid import uuid4
+
+    decision = gate_turn(user_input).to_state()
+    request = ChatRequest(message=user_input, request_id=uuid4().hex)
+    if decision.get("progress"):
+        return _progress_reply(request)["turns"][0]["content"]
+    if decision["turn_kind"] == "work":
+        snapshot = compiled_graph.get_state(config)
+        plan = _delegate_work_reply(sid, request, decision, handoff_context(snapshot.values, user_input))
+        return plan["turns"][0]["content"]
+    result = compiled_graph.invoke({"user_input": user_input, "jev_decision": decision}, config=config)
     return result["final_answer"]
 
 

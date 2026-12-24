@@ -19,6 +19,7 @@ from langsmith import traceable
 from harvie.core.config import settings
 from harvie.core.identity import get_request_user_id
 from harvie.integrations.catalog import cli_name, session_tools
+from harvie.integrations.effects import READS, propose
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ class ComposioSessionManager:
                 tools=session_tools(),
                 manage_connections=True,
                 sandbox={"enable": False},
-                preload={"tools": "all"},
+                preload={"tools": []},
             )
         except Exception as exc:
             raise self._map_exception(exc) from exc
@@ -140,30 +141,44 @@ class ComposioSessionManager:
 
     def is_connected(self, toolkit: str, user_id: str | None = None) -> bool:
         """Return whether a toolkit has an active connection in the session."""
-        uid = self._resolve_user_id(user_id)
-        logger.debug("is_connected: user_id=%s toolkit=%s", uid, toolkit)
-        session = self.get_session(user_id)
+        return self.active_account(toolkit, user_id) is not None
+
+    def active_account(self, toolkit: str, user_id: str | None = None) -> str | None:
+        """Return the stable default account ID, or an empty string for no-auth apps."""
         try:
-            details = session.toolkits(toolkits=[toolkit], is_connected=True)
+            details = self.get_session(user_id).toolkits(toolkits=[toolkit], is_connected=True)
         except Exception as exc:
             raise self._map_exception(exc) from exc
-
         for item in getattr(details, "items", []):
-            slug = getattr(item, "slug", None)
-            is_no_auth = getattr(item, "is_no_auth", False)
-            connection = getattr(item, "connection", None)
-            is_active = getattr(connection, "is_active", None) if connection else None
-            logger.debug(
-                "is_connected: response item slug=%s is_no_auth=%s is_active=%s",
-                slug, is_no_auth, is_active,
-            )
-            if slug != toolkit:
+            if item.slug != toolkit:
                 continue
-            if is_no_auth:
-                return True
-            if connection and is_active:
-                return True
-        return False
+            if item.is_no_auth:
+                return ""
+            connection = getattr(item, "connection", None)
+            if connection and connection.is_active:
+                account = getattr(connection, "connected_account", None)
+                return getattr(account, "id", None)
+        return None
+
+    def review_account(self, toolkit: str, target: str | None = None) -> str:
+        """Resolve the reviewed destination before any external write."""
+        active = self.active_account(toolkit)
+        if active is None:
+            raise ConnectionRequiredError(toolkit=toolkit)
+        if target is not None and target != active:
+            # Explicit IDs must still be active and belong to the caller.
+            uid = self._resolve_user_id()
+            accounts = self.initialize().client.connected_accounts
+            cursor = None
+            for _ in range(20):
+                page = accounts.list(user_ids=[uid], toolkit_slugs=[toolkit], statuses=["ACTIVE"], cursor=cursor)
+                if any(item.id == target for item in page.items):
+                    return target
+                cursor = page.next_cursor
+                if not cursor:
+                    break
+            raise AuthenticationError("The reviewed account is no longer available.")
+        return active
 
     def connected_toolkits(self, user_id: str | None = None) -> list[str]:
         """Slugs of every app this user has an active connection for."""
@@ -287,13 +302,25 @@ class ComposioSessionManager:
         arguments: dict[str, Any] | None = None,
         user_id: str | None = None,
         account: str | None = None,
+        *,
+        _approved: bool = False,
     ) -> str:
         """Execute a session-scoped tool after connection checks and retries."""
         uid = self._resolve_user_id(user_id)
         logger.debug(
             "execute: user_id=%s toolkit=%s tool=%s", uid, toolkit, tool_slug,
         )
-        if not self.is_connected(toolkit, user_id):
+        if tool_slug not in READS:
+            if not _approved:
+                try:
+                    selected = self.review_account(toolkit, account)
+                except ConnectionRequiredError:
+                    raise ConnectionRequiredError(toolkit, self.authorize(toolkit, user_id)) from None
+                return propose(uid, toolkit, tool_slug, arguments, selected)
+            if account is None:
+                raise AuthenticationError("The action has no reviewed account. Propose it again.")
+            account = self.review_account(toolkit, account) or None
+        elif not self.is_connected(toolkit, user_id):
             auth_url = self.authorize(toolkit, user_id)
             raise ConnectionRequiredError(toolkit=toolkit, auth_url=auth_url)
 
@@ -334,24 +361,26 @@ class ComposioSessionManager:
 
     def _with_retries(self, tool_slug: str, call: Callable[[], Any]) -> Any:
         failures = 0
-        start = time.time()
+        start = time.monotonic()
         for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
             try:
                 result = call()
                 logger.info(
                     "composio.execute tool=%s duration=%.2fs success=true retries=%s",
                     tool_slug,
-                    time.time() - start,
+                    time.monotonic() - start,
                     failures,
                 )
                 return result
             except Exception as exc:
                 mapped = self._map_exception(exc)
-                if not self._is_retryable(mapped) or attempt == len(RETRY_DELAYS_SECONDS):
+                if (tool_slug not in READS or not self._is_retryable(mapped)
+                        or attempt == len(RETRY_DELAYS_SECONDS)
+                        or time.monotonic() - start + RETRY_DELAYS_SECONDS[attempt] >= 30):
                     logger.warning(
                         "composio.execute tool=%s duration=%.2fs success=false retries=%s error=%s",
                         tool_slug,
-                        time.time() - start,
+                        time.monotonic() - start,
                         failures,
                         mapped.__class__.__name__,
                     )

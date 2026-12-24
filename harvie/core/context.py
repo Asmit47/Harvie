@@ -7,13 +7,14 @@ always-on behavior.
 """
 
 import re
-from datetime import datetime, timezone
 
 from harvie.core.config import settings
-from harvie.memory.operational import attention_open_loops, list_open_loops
+from harvie.core.budget import clip
+from harvie.core.routing import normalized
+from harvie.memory.operational import list_open_loops
 from harvie.memory.tier1_persona import get_tier1_context
 from harvie.memory.tier2_session import get_tier2_context
-from harvie.memory.tier3_knowledge import knowledge_base
+from harvie.memory.tier3_knowledge import knowledge_base, MemoryUnavailable
 
 
 def detect_request_mode(text: str) -> str:
@@ -45,33 +46,49 @@ def _relevant_loops(text: str, mode: str, needs_loops: str = "relevant") -> list
     return matches
 
 
-def _attention_item(loop: dict) -> dict:
-    due = loop["due_at"]
-    overdue = due < datetime.now(timezone.utc).isoformat()
-    return {"id": loop["id"], "type": loop["type"], "title": loop["title"], "priority": loop["priority"], "due_at": due,
-            "reason": "Overdue open loop" if overdue else "Due soon", "source_id": loop.get("source_id")}
-
-
 def build_context(user_input: str, state: dict, decision: dict | None = None) -> dict:
     decision = decision or {}
     mode = decision.get("mode") or detect_request_mode(user_input)
 
     response_context: dict = {}
+    if normalized(user_input) in {"hello", "hi", "hey", "thanks", "thank you"}:
+        return {"mode": mode, "response_context": {}, "attention_items": []}
     if decision.get("needs_persona", True):
-        response_context["persona"] = get_tier1_context(user_input)
-    response_context["active_session"] = get_tier2_context(state)
+        response_context["persona"] = clip(get_tier1_context(user_input), 400)
+    history = list(state.get("conversation_history") or [])
+    if history and history[-1]["role"] == "user" and history[-1]["content"] == user_input:
+        history.pop()
+    words = set(re.findall(r"\b[\w-]{4,}\b", user_input.casefold())) - {"what", "this", "from", "that", "have", "your", "with"}
+    followup = re.search(r"\b(it|that|those|them|same|again|above|yes|instead|continue|both|previous)\b", user_input, re.I)
+    chosen = []
+    for i, turn in enumerate(history):
+        content = turn["content"]
+        if ((followup and i >= len(history)-4) or words.intersection(content.casefold().split())
+                or (i >= len(history)-6 and re.search(r"\b(instead|correction|don't|never|must|actually)\b", content, re.I))):
+            chosen.append(turn)
+    if chosen or (followup and state.get("session_summary")) or state.get("current_task"):
+        session = get_tier2_context({**state, "conversation_history": chosen[-8:]})
+        response_context["active_session"] = clip(session, 1400)
 
     needs_loops = decision.get("needs_loops", "relevant")
-    loops = _relevant_loops(user_input, mode, needs_loops)
+    want_loops = needs_loops == "all" or "open_loops" in decision.get("relevant_apps", ()) or decision.get("has_commitment")
+    loops = _relevant_loops(user_input, mode, needs_loops) if want_loops else []
     if loops:
-        response_context["relevant_open_loops"] = loops
+        response_context["relevant_open_loops"] = [
+            {k: clip(str(item[k]), 80) for k in ("id", "title", "due_at", "status") if item.get(k)}
+            for item in loops
+        ]
 
     needs_knowledge = decision.get("needs_knowledge")
     if needs_knowledge is None:
         needs_knowledge = _needs_knowledge(user_input, mode)
     if needs_knowledge:
-        memories = knowledge_base.search(user_input, limit=settings.SUPERMEMORY_CONTEXT_LIMIT)
+        try:
+            memories = knowledge_base.search(user_input, limit=settings.SUPERMEMORY_CONTEXT_LIMIT)
+        except MemoryUnavailable:
+            memories = []
+            response_context["memory_status"] = "Saved memory unavailable. Do not infer that nothing was saved."
         if memories:
             response_context["relevant_long_term_knowledge"] = memories
 
-    return {"mode": mode, "response_context": response_context, "attention_items": [_attention_item(loop) for loop in attention_open_loops()]}
+    return {"mode": mode, "response_context": response_context, "attention_items": []}

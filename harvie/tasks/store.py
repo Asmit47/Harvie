@@ -6,7 +6,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 
-from harvie.core.db import get_db_connection
+from harvie.core.db import get_db_connection, transaction
 
 TASK_STATUSES = {"queued", "running", "waiting_approval", "completed", "failed", "cancelled"}
 
@@ -23,8 +23,11 @@ def create_task(
     origin_session_id: str | None = None,
     request_id: str | None = None,
     jev_decision: dict | None = None,
+    handoff: dict | None = None,
 ) -> dict:
     task_id = uuid.uuid4().hex[:16]
+    if request_id:
+        task_id = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([user_id, origin_session_id, request_id])).hex
     now = _now()
     with get_db_connection() as conn:
         with conn.cursor() as cur:
@@ -33,19 +36,23 @@ def create_task(
                 INSERT INTO task_runs (
                     id, user_id, title, objective, status, thread_id, progress,
                     result_summary, origin_session_id, request_id, jev_decision,
-                    created_at, updated_at, completed_at
-                ) VALUES (%s, %s, %s, %s, 'queued', '', '[]'::jsonb, NULL, %s, %s, %s::jsonb, %s, %s, NULL)
+                    created_at, updated_at, completed_at, handoff
+                ) VALUES (%s, %s, %s, %s, 'queued', '', '[]'::jsonb, NULL, %s, %s, %s::jsonb, %s, %s, NULL, %s::jsonb)
+                ON CONFLICT (id) DO UPDATE SET id=task_runs.id
+                WHERE task_runs.user_id=EXCLUDED.user_id AND task_runs.objective=EXCLUDED.objective
                 RETURNING *
                 """,
                 (
                     task_id, user_id, title.strip()[:200], objective.strip(),
                     origin_session_id, request_id,
                     json.dumps(jev_decision) if jev_decision else None,
-                    now, now,
+                    now, now, json.dumps(handoff or {}),
                 ),
             )
             row = cur.fetchone()
-            return dict(row) if row else {}
+            if not row:
+                raise ValueError("Request ID already used for another objective")
+            return dict(row)
 
 
 def claim_next_task() -> dict | None:
@@ -54,7 +61,7 @@ def claim_next_task() -> dict | None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE task_runs SET status = 'running', updated_at = %s
+                UPDATE task_runs SET status = 'running', updated_at = %s, attempt_id = %s
                 WHERE id = (
                     SELECT id FROM task_runs
                     WHERE status = 'queued'
@@ -64,7 +71,7 @@ def claim_next_task() -> dict | None:
                 )
                 RETURNING *
                 """,
-                (_now(),),
+                (_now(), uuid.uuid4().hex),
             )
             row = cur.fetchone()
             return dict(row) if row else None
@@ -135,16 +142,27 @@ def requeue_stale_running() -> int:
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE task_runs SET status = 'queued', updated_at = %s WHERE status = 'running'",
+                "UPDATE task_runs SET status = 'queued', attempt_id=NULL, updated_at = %s WHERE status = 'running' AND updated_at::timestamptz < now() - interval '15 minutes'",
                 (_now(),),
             )
             return cur.rowcount
 
 
+def owns_task(conn, task: dict) -> bool:
+    return bool(conn.execute("""
+        SELECT id FROM task_runs WHERE id=%s AND user_id=%s AND status='running'
+        AND attempt_id=%s FOR UPDATE
+    """, (task["id"], task["user_id"], task["attempt_id"])).fetchone())
+
+
 def cancel_task(task_id: str, user_id: str) -> dict | None:
-    task = get_task(task_id, user_id)
-    if not task:
-        return None
-    if task["status"] in ("completed", "failed", "cancelled"):
-        return task
-    return update_task(task_id, status="cancelled", completed_at=_now())
+    with transaction() as conn:
+        conn.execute("""
+            UPDATE task_runs SET status='cancelled', completed_at=%s, updated_at=%s, attempt_id=NULL
+            WHERE id=%s AND user_id=%s AND status IN ('queued','running','waiting_approval')
+        """, (_now(), _now(), task_id, user_id))
+        conn.execute("""
+            UPDATE pending_actions SET status='expired', updated_at=%s
+            WHERE task_id=%s AND user_id=%s AND status='pending'
+        """, (_now(), task_id, user_id))
+        return get_task(task_id, user_id)

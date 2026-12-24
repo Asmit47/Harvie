@@ -10,6 +10,9 @@ erroring, callers fall back to the deterministic keyword behavior.
 """
 
 import logging
+import re
+
+from harvie.core.routing import complex_job, is_progress, normalized, wants_chat, wants_work
 from dataclasses import dataclass, field
 
 from langsmith import traceable
@@ -60,10 +63,10 @@ _URGENCY_RUBRIC = [
 class JevTurnDecision:
     """One gate decision for a chat turn. `source` records where it came from."""
 
-    turn_kind: str = "chat"  # chat | work | status_check
+    turn_kind: str = "chat"  # chat | work
     mode: str = "chat"  # research | status | action | answer | chat
     relevant_apps: set[str] = field(default_factory=set)
-    checkup: bool = False
+    progress: bool = False
     needs_knowledge: bool = False
     needs_loops: str = "relevant"  # none | relevant | all
     needs_persona: bool = True
@@ -78,7 +81,7 @@ class JevTurnDecision:
             "turn_kind": self.turn_kind,
             "mode": self.mode,
             "relevant_apps": sorted(self.relevant_apps),
-            "checkup": self.checkup,
+            "progress": self.progress,
             "needs_knowledge": self.needs_knowledge,
             "needs_loops": self.needs_loops,
             "needs_persona": self.needs_persona,
@@ -149,20 +152,27 @@ def _score(instructions: str, criteria: list[str]) -> dict:
 def _fallback_decision(user_input: str) -> JevTurnDecision:
     """Deterministic keyword gating, matching Harvie's pre-Jev behavior."""
     from harvie.core.context import detect_request_mode
-    from harvie.core.state import _matches_any
 
     lowered = user_input.lower()
     decision = JevTurnDecision()
     decision.mode = detect_request_mode(user_input)
     decision.relevant_apps = {
-        app for app, hints in _APP_HINTS.items() if any(h in lowered for h in hints)
+        app for app, hints in _APP_HINTS.items() if any(re.search(r"\b" + re.escape(h) + r"s?\b", lowered) for h in hints)
     }
-    decision.checkup = _matches_any(user_input, settings.DAILY_CHECKUP_PHRASES)
+    decision.progress = is_progress(user_input)
+    if decision.progress:
+        decision.mode = "status"
+    if "gmail" in decision.relevant_apps and "stripe" not in lowered:
+        decision.relevant_apps.discard("stripe")
+    if re.search(r"\b(briefing|check my day|daily check-?up)\b", lowered):
+        decision.relevant_apps.update({"gmail", "calendar"})
+    if "google" in lowered and decision.relevant_apps & {"calendar", "drive", "docs", "tasks"}:
+        decision.relevant_apps.discard("websearch")
     decision.needs_knowledge = "knowledge" in decision.relevant_apps or decision.mode == "research"
     decision.needs_loops = "all" if decision.mode == "status" else "relevant"
-    # The work/status lanes only activate on a real Jev decision; the fallback
-    # keeps pre-Jev behavior where every turn flows through the graph.
-    decision.turn_kind = "chat"
+    if not decision.progress and (wants_work(user_input) or complex_job(user_input)):
+        decision.turn_kind = "work"
+    decision.needs_persona = decision.mode not in ("chat", "status")
     decision.model_tier = "quick" if len(user_input) < 80 and decision.mode in ("chat", "answer") else "deep"
     # Only obvious preference language should pay for a learning call. Commitments
     # stay on their own phrases below, so a timeout does not learn from every turn.
@@ -194,6 +204,8 @@ def gate_turn(
 ) -> JevTurnDecision:
     """Decide everything about a turn in one Jev call: kind, mode, apps to
     load, context sources, model tier, and whether post-turn learning runs."""
+    if is_progress(user_input) or normalized(user_input) in {"hi", "hello", "hey", "thanks", "thank you"}:
+        return _fallback_decision(user_input)
     if not user_input.strip():
         return _fallback_decision(user_input)
 
@@ -209,7 +221,6 @@ def gate_turn(
             {
                 "chat": "Conversational reply, question, or quick lookup Harvie answers right now",
                 "work": "A delegated multi-step job that should run in the background while the user keeps chatting (research a topic, prepare for a meeting, draft a deliverable, coordinate across apps)",
-                "status_check": "The user asks for the status or progress of background work or tracked items",
             },
         ),
         "mode": _choice(
@@ -222,7 +233,6 @@ def gate_turn(
                 "chat": "Conversation, acknowledgement, or small talk",
             },
         ),
-        "checkup": _noul("The user is asking for a check-in, briefing, or summary of their day right now"),
         "needs_knowledge": _noul("Recalling long-term saved knowledge from past sessions is needed to handle this well"),
         "needs_loops": _choice(
             "How much of the user's tracked open loops (follow-ups, commitments) to load",
@@ -248,18 +258,29 @@ def gate_turn(
         questions[f"app_{app}"] = _noul(f"Using {app.replace('_', ' ')} actions is relevant to handle this message")
 
     answers = jev_evaluate(state, questions)
-    if answers is None:
+    if not isinstance(answers, dict) or not answers:
         return _fallback_decision(user_input)
 
+    if any(not isinstance(value, dict) for value in answers.values()):
+        return _fallback_decision(user_input)
+    try:
+        for value in answers.values():
+            if "noul" in value:
+                value["noul"] = float(value["noul"])
+    except (TypeError, ValueError):
+        return _fallback_decision(user_input)
     decision = JevTurnDecision(source="jev")
 
     kind = answers.get("turn_kind") or {}
-    decision.turn_kind = kind.get("choice") if kind.get("choice") in ("chat", "work", "status_check") else "chat"
+    decision.turn_kind = kind.get("choice") if kind.get("choice") in ("chat", "work") else "chat"
 
     mode = answers.get("mode") or {}
     decision.mode = mode.get("choice") if mode.get("choice") in ("research", "status", "action", "answer", "chat") else "chat"
 
-    decision.checkup = bool((answers.get("checkup") or {}).get("noul", 0) >= 0.5)
+    if wants_chat(user_input):
+        decision.turn_kind = "chat"
+    elif wants_work(user_input) or complex_job(user_input):
+        decision.turn_kind = "work"
     decision.needs_knowledge = bool((answers.get("needs_knowledge") or {}).get("noul", 0) >= 0.5)
     loops = answers.get("needs_loops") or {}
     decision.needs_loops = loops.get("choice") if loops.get("choice") in ("none", "relevant", "all") else "relevant"
@@ -283,7 +304,9 @@ def gate_turn(
                 relevant.add(app)
         except (TypeError, ValueError):
             continue
-    decision.relevant_apps = relevant
+    decision.relevant_apps = relevant | _fallback_decision(user_input).relevant_apps
+    if decision.mode == "status" and not decision.relevant_apps.difference({"open_loops"}) and decision.turn_kind == "chat":
+        decision.progress = True
     return decision
 
 

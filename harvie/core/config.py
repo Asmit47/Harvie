@@ -47,19 +47,14 @@ class Settings:
     SESSION_TTL_HOURS: int = _env_int("SESSION_TTL_HOURS", 48)
     SESSION_CONTEXT_MAX_CHARS: int = _env_int("SESSION_CONTEXT_MAX_CHARS", 12000)
     PERSONA_CONTEXT_MAX_CHARS: int = _env_int("PERSONA_CONTEXT_MAX_CHARS", 3000)
-    KNOWLEDGE_THRESHOLD: float = 0.78
+    KNOWLEDGE_THRESHOLD: float = float(_env("KNOWLEDGE_THRESHOLD", "0.78"))
+    CONTEXT_WINDOW = _env_int("HARVIE_CONTEXT_WINDOW", 16384)
+    COMPLETION_RESERVE = _env_int("HARVIE_COMPLETION_RESERVE", 4096)
+    TOOL_RESULT_TOKENS = _env_int("HARVIE_TOOL_RESULT_TOKENS", 1200)
+    TOOL_CALL_LIMIT = _env_int("HARVIE_TOOL_CALL_LIMIT", 10)
     SUPERMEMORY_CONTEXT_LIMIT: int = _env_int("SUPERMEMORY_CONTEXT_LIMIT", 5)
     OPEN_LOOP_CONTEXT_LIMIT: int = _env_int("OPEN_LOOP_CONTEXT_LIMIT", 5)
     ATTENTION_LOOKAHEAD_HOURS: int = _env_int("ATTENTION_LOOKAHEAD_HOURS", 48)
-
-    DAILY_CHECKUP_PHRASES: tuple[str, ...] = (
-        "daily checkup",
-        "daily check-in",
-        "daily briefing",
-        "morning briefing",
-        "what is on my schedule",
-        "check my day",
-    )
 
     GROQ_API_KEY: str = _env("GROQ_API_KEY", "")
     GOOGLE_API_KEY: str = _env("GOOGLE_API_KEY", "")

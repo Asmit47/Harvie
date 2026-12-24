@@ -41,6 +41,8 @@ def _build_chat_llm() -> ChatGroq:
     return ChatGroq(
         model=settings.GROQ_LLM_MODEL,
         temperature=0.2,
+        timeout=25,
+        max_retries=0,
         max_tokens=4096,
         api_key=SecretStr(settings.GROQ_API_KEY),
     )
@@ -56,6 +58,8 @@ def _build_fallback_llm() -> ChatGoogleGenerativeAI:
     return ChatGoogleGenerativeAI(
         model=settings.GOOGLE_LLM_MODEL,
         temperature=0.2,
+        timeout=25,
+        max_retries=0,
         max_tokens=4096,
         api_key=SecretStr(settings.GOOGLE_API_KEY),
     )
@@ -68,6 +72,8 @@ def _build_quick_llm() -> ChatGroq:
     return ChatGroq(
         model=settings.GROQ_QUICK_LLM_MODEL,
         temperature=0.2,
+        timeout=25,
+        max_retries=0,
         max_tokens=2048,
         api_key=SecretStr(settings.GROQ_API_KEY),
     )

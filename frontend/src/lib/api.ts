@@ -175,6 +175,9 @@ export interface FeedResponse {
 }
 
 export interface PendingAction {
+  version: string;
+  account?: string | null;
+  execution_status?: string | null;
   id: string;
   kind: string;
   app: string;
@@ -392,21 +395,25 @@ export const api = {
     return readResponse(res, 'Could not load pending actions');
   },
 
-  async approvePendingAction(id: string): Promise<PendingAction> {
-    const res = await fetch(`${API_BASE_URL}/pending-actions/${encodeURIComponent(id)}/approve`, { method: 'POST' });
+  async approvePendingAction(id: string, version: string): Promise<PendingAction> {
+    const res = await fetch(`${API_BASE_URL}/pending-actions/${encodeURIComponent(id)}/approve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }),
+    });
     return readResponse(res, 'Could not approve this action');
   },
 
-  async rejectPendingAction(id: string): Promise<PendingAction> {
-    const res = await fetch(`${API_BASE_URL}/pending-actions/${encodeURIComponent(id)}/reject`, { method: 'POST' });
+  async rejectPendingAction(id: string, version: string): Promise<PendingAction> {
+    const res = await fetch(`${API_BASE_URL}/pending-actions/${encodeURIComponent(id)}/reject`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }),
+    });
     return readResponse(res, 'Could not reject this action');
   },
 
-  async editPendingAction(id: string, args: Record<string, unknown>): Promise<PendingAction> {
+  async editPendingAction(id: string, version: string, args: Record<string, unknown>): Promise<PendingAction> {
     const res = await fetch(`${API_BASE_URL}/pending-actions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ arguments: args }),
+      body: JSON.stringify({ version, arguments: args }),
     });
     return readResponse(res, 'Could not update this action');
   },

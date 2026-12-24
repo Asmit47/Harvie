@@ -12,12 +12,13 @@ import logging
 import os
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from langsmith import trace
 
 from harvie.core.config import settings
-from harvie.core.db import is_pool_open
+from harvie.core.db import is_pool_open, transaction
 from harvie.core.graph import compiled_graph
 from harvie.core.identity import reset_request_user_id, set_request_user_id
 from harvie.core.tracing import build_run_config, flush_traces
@@ -86,15 +87,22 @@ class TaskWorker:
             self._pool = None
 
     def _dispatch_loop(self) -> None:
+        jobs = set()
+        next_reclaim = time.monotonic() + 60
         while not self._stop.is_set():
             try:
                 if not is_pool_open():
                     self._stop.wait(settings.TASK_WORKER_POLL_SECONDS)
                     continue
-                task = store.claim_next_task()
-                if task:
-                    self._pool.submit(self._safe_execute, task)
-                    continue  # immediately look for more work
+                if time.monotonic() >= next_reclaim:
+                    store.requeue_stale_running()
+                    next_reclaim = time.monotonic() + 60
+                jobs = {job for job in jobs if not job.done()}
+                if len(jobs) < max(1, settings.TASK_MAX_CONCURRENT):
+                    task = store.claim_next_task()
+                    if task:
+                        jobs.add(self._pool.submit(self._safe_execute, task))
+                        continue
             except Exception:
                 logger.exception("lane=work task dispatch failed")
             self._stop.wait(settings.TASK_WORKER_POLL_SECONDS)
@@ -118,6 +126,7 @@ class TaskWorker:
                 metadata={
                     "lane": "work",
                     "task_id": task.get("id"),
+                    "request_id": task.get("request_id"),
                     "user_id": task.get("user_id"),
                 },
             ) as run:
@@ -133,13 +142,16 @@ class TaskWorker:
                         run.end(error=type(exc).__name__)
                     logger.exception("lane=work task_id=%s crashed", task.get("id"))
                     try:
-                        store.update_task(task["id"], status="failed", completed_at=_iso_now())
-                        create_feed_item(
-                            task["user_id"], "task",
-                            f"Task stopped early: {task['title']}",
-                            body="Something went wrong while working on it. Try asking Harvie again.",
-                            priority="low", task_id=task["id"],
-                        )
+                        with transaction() as conn:
+                            if not store.owns_task(conn, task):
+                                return None
+                            store.update_task(task["id"], status="failed", completed_at=_iso_now())
+                            create_feed_item(
+                                task["user_id"], "task",
+                                f"Task stopped early: {task['title']}",
+                                body="Something went wrong while working on it. Try asking Harvie again.",
+                                priority="low", task_id=task["id"],
+                            )
                     except Exception:
                         logger.exception("lane=work task_id=%s could not record failure", task.get("id"))
         finally:
@@ -148,11 +160,14 @@ class TaskWorker:
     def execute(self, task: dict) -> dict:
         task_id = task["id"]
         user_id = task["user_id"]
-        session_id = f"task-{task_id}"
+        session_id = f"task-{task_id}-{task['attempt_id']}"
         token = set_request_user_id(user_id)
         try:
-            store.update_task(task_id, thread_id=f"{user_id}:{session_id}")
-            store.append_progress(task_id, {"step": "started", "at": _iso_now()})
+            with transaction() as conn:
+                if not store.owns_task(conn, task):
+                    return store.get_task(task_id, user_id) or {}
+                store.update_task(task_id, thread_id=f"{user_id}:{session_id}")
+                store.append_progress(task_id, {"step": "started", "at": _iso_now()})
             logger.info("lane=work task_id=%s user_id=%s starting", task_id, user_id)
 
             jev_decision = task.get("jev_decision")
@@ -161,8 +176,11 @@ class TaskWorker:
                     jev_decision = json.loads(jev_decision)
                 except ValueError:
                     jev_decision = None
+            objective = task["objective"]
+            if task.get("handoff"):
+                objective += "\nSelected references and earlier constraints (latest request wins):\n" + json.dumps(task["handoff"])
             graph_input = {
-                "user_input": WORK_DIRECTIVE.format(objective=task["objective"]),
+                "user_input": WORK_DIRECTIVE.format(objective=objective),
                 "chat_request_id": f"task:{task_id}",
                 "session_id": session_id,
             }
@@ -184,33 +202,44 @@ class TaskWorker:
 
             answer = (result.get("final_answer") or result.get("answer") or "").strip()
             summary, proposals = _split_proposals(answer)
-            steps = _progress_from_messages(result.get("messages") or [])
-            for step in steps:
-                store.append_progress(task_id, step)
+            if proposals:
+                from harvie.integrations.composio.session import session_manager
+                for proposal in proposals:
+                    proposal["account"] = session_manager.review_account(proposal["app"], proposal.get("account"))
+            with transaction() as conn:
+                if not store.owns_task(conn, task):
+                    return store.get_task(task_id, user_id) or {}
+                steps = _progress_from_messages(result.get("messages") or [])
+                for step in steps:
+                    store.append_progress(task_id, step)
 
-            waiting = False
-            for proposal in proposals:
-                created = _create_pending_action(user_id, task_id, proposal)
-                if created:
+                waiting = False
+                for proposal in proposals:
+                    created = _create_pending_action(user_id, task_id, proposal)
+                    if not created:
+                        raise ValueError("Cannot save the proposed action")
                     waiting = True
 
-            status = "waiting_approval" if waiting else "completed"
-            store.update_task(
-                task_id,
-                status=status,
-                result_summary=summary[:4000],
-                completed_at=_iso_now(),
-            )
-            logger.info("lane=work task_id=%s finished status=%s", task_id, status)
-            create_feed_item(
-                user_id, "task",
-                ("Needs your approval: " if waiting else "Done: ") + task["title"],
-                body=summary[:2000],
-                priority="medium" if waiting else "low",
-                task_id=task_id,
-                data={"status": "waiting_approval" if waiting else "completed"},
-            )
-            return store.get_task(task_id) or {}
+                failed = not answer or bool(result.get("incomplete_reason"))
+                status = "waiting_approval" if waiting else ("failed" if failed else "completed")
+                if not answer:
+                    summary = "The model did not return a deliverable."
+                store.update_task(
+                    task_id,
+                    status=status,
+                    result_summary=summary[:4000],
+                    completed_at=None if waiting else _iso_now(),
+                )
+                logger.info("lane=work task_id=%s finished status=%s", task_id, status)
+                create_feed_item(
+                    user_id, "task",
+                    ("Needs your approval: " if waiting else "Incomplete: " if failed else "Done: ") + task["title"],
+                    body=summary[:2000],
+                    priority="medium" if waiting else "low",
+                    task_id=task_id,
+                    data={"status": status},
+                )
+                return store.get_task(task_id) or {}
         finally:
             reset_request_user_id(token)
 
@@ -264,6 +293,7 @@ def _create_pending_action(user_id: str, task_id: str, proposal: dict) -> dict |
             arguments=proposal.get("arguments") or {},
             source="task",
             task_id=task_id,
+            account=proposal.get("account"),
         )
     except Exception:
         logger.exception("lane=work task_id=%s could not record proposed action", task_id)

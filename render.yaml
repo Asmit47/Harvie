@@ -33,7 +33,9 @@ services:
         sync: false
       - key: LANGSMITH_API_KEY
         sync: false
-      - key: LANGSMITH_PROJECT
+      - key: LANGSMITH_AGENT_ID
+        sync: false
+      - key: LANGSMITH_AGENT_ENVIRONMENT
         sync: false
 
 databases:

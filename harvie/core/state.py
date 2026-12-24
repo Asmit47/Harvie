@@ -26,22 +26,15 @@ class HarvieState(TypedDict, total=False):
 
     # Tool-call loop
     messages: List[Any]
+    tool_calls_used: int
+    result_refs: List[str]
+    tool_failures: List[str]
+    incomplete_reason: str
+    approvals: List[str]
 
     # Routing flags
-    daily_checkup_needed: bool
     tool_results: List[str]
 
     # Answer pipeline
     answer: str
     final_answer: str
-
-
-def _matches_any(text: str, phrases: tuple[str, ...]) -> bool:
-    lowered = text.lower()
-    return any(phrase in lowered for phrase in phrases)
-
-
-def _format_list(items: List[str], fallback: str = "None.") -> str:
-    if not items:
-        return fallback
-    return "\n".join(f"- {item}" for item in items)

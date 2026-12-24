@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from harvie.core.identity import get_request_user_id
 from harvie.memory.feed import dismiss_feed_item, get_feed_item, list_feed, mark_all_read, mark_read, unread_count
 from harvie.memory.pending_actions import (
-    decide_pending_action,
+    claim_action, classify_outcome, lock_action_task, record_outcome, settle_task,
     execute_approved,
     get_pending_action,
     list_pending_actions,
@@ -60,6 +60,9 @@ class FeedResponse(BaseModel):
 
 
 class PendingActionDTO(BaseModel):
+    version: str
+    account: str | None = None
+    execution_status: str | None = None
     id: str
     kind: str
     app: str
@@ -76,6 +79,9 @@ class PendingActionDTO(BaseModel):
         return cls(
             id=row["id"],
             kind=row["kind"],
+            version=row["updated_at"],
+            account=row.get("account"),
+            execution_status=row.get("execution_status"),
             app=row["app"],
             tool=row["tool"],
             arguments=row.get("arguments") or {},
@@ -88,10 +94,10 @@ class PendingActionDTO(BaseModel):
 
 
 class DecisionRequest(BaseModel):
-    pass
+    version: str | None = None
 
 
-class EditActionRequest(BaseModel):
+class EditActionRequest(DecisionRequest):
     arguments: dict = Field(default_factory=dict)
 
 
@@ -132,44 +138,62 @@ def get_pending_actions(status: str = "pending", limit: int = 20) -> list[Pendin
     return [PendingActionDTO.from_row(row) for row in rows]
 
 
-@router.post("/pending-actions/{action_id}/approve", response_model=PendingActionDTO)
-def approve_pending_action(action_id: str) -> PendingActionDTO:
-    """Approve and immediately execute a proposed action."""
-    user_id = _require_user_id()
-    action = get_pending_action(user_id, action_id)
+@router.get("/pending-actions/{action_id}", response_model=PendingActionDTO)
+def pending_action_status(action_id: str) -> PendingActionDTO:
+    action = get_pending_action(_require_user_id(), action_id)
     if not action:
         raise HTTPException(status_code=404, detail="Action not found.")
-    if action["status"] != "pending":
-        raise HTTPException(status_code=409, detail=f"This action is already {action['status']}.")
+    return PendingActionDTO.from_row(action)
+
+
+def _reviewed(action_id: str, request: DecisionRequest | None) -> tuple[str, str]:
+    uid = _require_user_id()
+    action = get_pending_action(uid, action_id)
+    if not action:
+        raise HTTPException(status_code=404, detail="Action not found.")
+    if not request or request.version != action["updated_at"] or action["status"] != "pending":
+        raise HTTPException(status_code=409, detail="Refresh Notices to review the current action.")
+    return uid, action["updated_at"]
+
+
+@router.post("/pending-actions/{action_id}/approve", response_model=PendingActionDTO)
+def approve_pending_action(action_id: str, request: DecisionRequest | None = None) -> PendingActionDTO:
+    from harvie.integrations.composio.session import AuthenticationError, ConnectionRequiredError, ConfigurationError
+
+    uid, version = _reviewed(action_id, request)
+    action = claim_action(uid, action_id, version)
+    if not action:
+        raise HTTPException(status_code=409, detail="Action changed or already handled.")
     try:
         result = execute_approved(action)
+        outcome = classify_outcome(result)
+    except (AuthenticationError, ConnectionRequiredError, ConfigurationError):
+        outcome, result = "failed", "Access unavailable. Check Connections."
     except Exception as exc:
-        logger.exception("Approved action %s failed", action_id)
-        raise HTTPException(status_code=502, detail="The action ran but the service reported an error.") from exc
-    updated = decide_pending_action(user_id, action_id, "approved")
-    updated = update_pending_action(user_id, action_id, result=str(result)[:8000]) or updated
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Action not found.")
+        logger.warning("Could not verify action %s (%s)", action_id, type(exc).__name__)
+        outcome, result = "unknown", "Check the destination before attempting another action."
+    updated = record_outcome(action, outcome, result)
     return PendingActionDTO.from_row(updated)
 
 
 @router.post("/pending-actions/{action_id}/reject", response_model=PendingActionDTO)
-def reject_pending_action(action_id: str) -> PendingActionDTO:
-    user_id = _require_user_id()
-    updated = decide_pending_action(user_id, action_id, "rejected")
-    if not updated:
-        raise HTTPException(status_code=404, detail="Action not found.")
+def reject_pending_action(action_id: str, request: DecisionRequest | None = None) -> PendingActionDTO:
+    from harvie.core.db import transaction
+
+    uid, version = _reviewed(action_id, request)
+    with transaction() as conn:
+        lock_action_task(conn, uid, action_id)
+        updated = update_pending_action(uid, action_id, version=version, status="rejected")
+        if not updated:
+            raise HTTPException(status_code=409, detail="Action changed or already handled.")
+        settle_task(conn, updated)
     return PendingActionDTO.from_row(updated)
 
 
 @router.patch("/pending-actions/{action_id}", response_model=PendingActionDTO)
 def edit_pending_action(action_id: str, request: EditActionRequest) -> PendingActionDTO:
-    """Edit a proposed action's arguments before approving it."""
-    user_id = _require_user_id()
-    action = get_pending_action(user_id, action_id)
-    if not action:
-        raise HTTPException(status_code=404, detail="Action not found.")
-    if action["status"] != "pending":
-        raise HTTPException(status_code=409, detail=f"This action is already {action['status']}.")
-    updated = update_pending_action(user_id, action_id, arguments=request.arguments)
-    return PendingActionDTO.from_row(updated or action)
+    uid, version = _reviewed(action_id, request)
+    updated = update_pending_action(uid, action_id, version=version, arguments=request.arguments)
+    if not updated:
+        raise HTTPException(status_code=409, detail="Action changed or already handled.")
+    return PendingActionDTO.from_row(updated)

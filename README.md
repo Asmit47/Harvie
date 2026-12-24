@@ -43,7 +43,7 @@
 
 **Harvie** is a proactive personal AI agent that remembers what matters and helps you finish it across the tools you already use. It is a [LangGraph](https://github.com/langchain-ai/langgraph) agent served by FastAPI, backed by PostgreSQL, and fronted by a Next.js workspace with Clerk sign-in.
 
-Every chat turn first goes through **Jev**, a fast gatekeeper that returns typed decisions. Jev decides whether Harvie should answer now, run the job in the background, or report status. It also chooses which memories and tool groups to load and which model tier to use. Between conversations, Harvie checks your connected sources on a schedule and posts what matters to an in-app feed. Anything that would send or change something outside Harvie waits for your approval.
+Chat handles simple progress questions from tracked Work and commitments. For other requests, **Jev** or deterministic fallback routing selects the execution path, context, tools and model tier. Harvie starts Work for complex jobs or when you request it. Between conversations, Harvie checks your connected sources on a schedule and posts what matters to an in-app feed. Anything that would send or change something outside Harvie waits for your approval.
 
 ### What it does
 
@@ -51,10 +51,10 @@ Every chat turn first goes through **Jev**, a fast gatekeeper that returns typed
 |---|---|---|
 | 🧠 | **Three-tier memory**: a per-user persona with provenance, session memory checkpointed by LangGraph, and optional long-term knowledge in Supermemory | `harvie/memory/` |
 | 🚦 | **Jev gatekeeper**: one batched call to TypeSafe AI's System One model (`openjev-latest`, then `laya-1.0`) decides turn kind, intent, tool groups, context, and model tier. If Jev is unavailable, deterministic keyword routing takes over | `harvie/core/jev.py` |
-| 🔁 | **Tool-calling agent loop**: a LangGraph `StateGraph` with a `generate_answer ⇄ tool_executor` loop. The model sees only the tool subset Jev selected for the turn | `harvie/core/graph.py`, `harvie/nodes/` |
+| 🔁 | **Tool-calling agent loop**: a LangGraph `StateGraph` with a `generate_answer ⇄ tool_executor` loop. The model and executor use the same tool subset, with limits on results and calls | `harvie/core/graph.py`, `harvie/nodes/` |
 | 🧵 | **Separate chat and work lanes**: delegated jobs become durable `task_runs` rows. A background worker runs them while you keep chatting | `harvie/tasks/` |
 | ⏰ | **Proactive loops**: an APScheduler heartbeat diffs Calendar, Gmail, Google Tasks, and Stripe against stored snapshots, and Jev triages what to surface. A morning briefing is posted daily | `harvie/loops/` |
-| ✅ | **Approve before acting**: actions proposed by background tasks or the heartbeat become `pending_actions` that you approve, edit, or reject on the Notices page | `harvie/memory/pending_actions.py` |
+| ✅ | **Approve before acting**: external changes proposed in Chat or Work become `pending_actions` that you approve, edit, or reject on the Notices page | `harvie/memory/pending_actions.py` |
 | 📚 | **Post-turn learning**: when Jev flags a preference or commitment, a background thread extracts persona fields, preferences, and commitments, and stores them with confidence and provenance | `harvie/memory/learning_worker.py` |
 | 🔌 | **Integrations**: dedicated tools for Gmail, Google Calendar, Docs, Drive, Tasks, Slack, and read-only Stripe through Composio. Other Composio apps are reachable through generic find-then-run tools, and Tavily provides web search | `harvie/integrations/` |
 | 🔑 | **Bring your own key**: Fernet-encrypted personal keys for Groq, Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek, xAI, Mistral, or a trusted OpenAI-compatible endpoint | `harvie/core/llm_keys.py`, `harvie/core/llm_providers.py` |
@@ -529,8 +529,8 @@ flowchart LR
     FEED --> UI
 ```
 
-- **Work lane.** Each task runs the standard graph on its own checkpoint thread with a background-task directive. Read-only tools run freely. Anything outbound is returned as a `proposed_actions` block and becomes a `pending_action`, and nothing is executed until you approve it through `POST /pending-actions/{id}/approve`.
-- **Heartbeat.** The heartbeat skips users who are in quiet hours (`proactive.quiet_hours`), who have disabled proactive nudges (`proactive.enabled`), or whose conversation lock is held by a chat turn or task. Feed items are deduplicated per finding.
+- **Work lane.** Each task runs the standard graph on its own checkpoint thread with a background-task directive. Read-only tools run freely. Anything outbound is returned as a `proposed_actions` block and becomes a `pending_action`, and executing it requires approval of the reviewed version in Notices.
+- **Heartbeat.** The heartbeat skips users who are in quiet hours (`proactive.quiet_hours`), who have disabled proactive nudges (`proactive.enabled`), or already have another heartbeat sweep running. Feed items are deduplicated per finding.
 - **Briefing.** The briefing runs once a day at `LOOP_BRIEFING_HOUR` UTC. It is dated in the user's saved timezone and deduplicated per day. Turn it off with the `briefing.enabled` preference.
 
 ---
@@ -541,8 +541,8 @@ flowchart LR
 |---|---|---|---|---|
 | **Tier 1 · Persona** | Name, role, projects, goals, working and communication style, timezone, preferences. Each field carries `source`, `confidence`, and `status` (`confirmed` or `inferred`) | `persona_profiles` (JSONB) | `load_context`, when `needs_persona` | Onboarding, learning worker |
 | **Tier 2 · Session** | `conversation_history`, the tool-loop `messages`, onboarding stage | LangGraph `PostgresSaver` checkpoints | `load_context`, newest turns within `SESSION_CONTEXT_MAX_CHARS` | `persist_memory`, chat route state writes |
-| **Tier 3 · Knowledge** | Durable facts, decisions, lessons, session summaries | Supermemory (`container_tag` = user ID) | `load_context` when `needs_knowledge`, and the `search_knowledge` tool | The `save_knowledge` tool and `POST /session/close` |
-| **Open loops** | Tasks, commitments, follow-ups, waiting items, unresolved questions | `open_loops` | Context and `attention_items` (overdue or due within `ATTENTION_LOOKAHEAD_HOURS`) | Open-loop tools, learned commitments, heartbeat `track` |
+| **Tier 3 · Knowledge** | Durable facts, decisions, lessons, session summaries | Supermemory (user ID scope) | `load_context` when `needs_knowledge`, and the `search_knowledge` tool | The `save_knowledge` tool and `POST /session/close` |
+| **Open loops** | Tasks, commitments, follow-ups, waiting items, unresolved questions | `open_loops` | Relevant Chat turns, explicit progress and scheduled attention checks | Open-loop tools, learned commitments, heartbeat `track` |
 | **Feed and approvals** | Nudges, briefings, task updates, proposed actions | `feed_items`, `pending_actions` | Notices page | Task worker, heartbeat, briefing |
 
 Open loops are stored separately from chat sessions, so they outlive expired sessions.
@@ -597,7 +597,7 @@ Every route except `/health` requires the `x-harvie-user-id` and `x-harvie-proxy
 | Open loops | `GET/POST /open-loops` · `PATCH /open-loops/{loop_id}` · `POST /open-loops/{loop_id}/complete` · `POST /open-loops/{loop_id}/snooze` |
 | Integrations | `GET /integrations` · `GET /integrations/directory` · `GET /integrations/connected` · `GET /integrations/{toolkit}/status` · `POST /integrations/connect` |
 | Feed | `GET /feed` · `POST /feed/{item_id}/read` · `POST /feed/read-all` · `DELETE /feed/{item_id}` |
-| Approvals | `GET /pending-actions` · `POST /pending-actions/{action_id}/approve` · `POST /pending-actions/{action_id}/reject` · `PATCH /pending-actions/{action_id}` |
+| Approvals | `GET /pending-actions` · `GET /pending-actions/{action_id}` · versioned approve, reject and edit requests |
 | Tasks | `GET /tasks` · `GET /tasks/{task_id}` · `POST /tasks/{task_id}/cancel` |
 | Model keys | `GET /api-keys` · `PUT/DELETE /api-keys/{provider}` · `POST /api-keys/{provider}/test` · `GET/PUT /llm` |
 
