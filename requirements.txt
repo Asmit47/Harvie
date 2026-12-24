@@ -13,7 +13,7 @@ langgraph-checkpoint-postgres
 psycopg[binary,pool]
 cryptography
 httpx
-langsmith
+langsmith>=0.14.9
 fastapi
 uvicorn[standard]
 pydantic
