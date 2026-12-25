@@ -68,6 +68,7 @@ export interface KeyInput {
 export interface ProviderOptions {
   providers: Record<string, string>;
   selected_provider: string | null;
+  fallback_provider: string | null;
   custom_base_urls: string[];
 }
 
@@ -113,6 +114,7 @@ export interface ConversationTurn {
   reply_to?: string | null;
   prompt_id?: string | null;
   choice_id?: string | null;
+  settings_view?: 'api-keys' | null;
   reveal_on_first_visit?: boolean;
   choices?: ConversationChoice[];
   connections?: ConnectionCardData[];

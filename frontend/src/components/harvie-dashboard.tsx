@@ -230,6 +230,7 @@ export function HarvieDashboard({ userId }: { userId: string }) {
         isThinking={sendMessageMutation.isPending}
         onSend={sendMessage}
         onConnectionComplete={acceptWorkspace}
+        onOpenApiKeys={() => setView('api-keys')}
         onRemoveOutbound={removeQueued}
         onRetryOutbound={retryQueued}
         onRetry={loadError ? () => { void workspaceQuery.refetch(); if (sessionId) void activeSessionQuery.refetch(); } : retryableSend ? () => {

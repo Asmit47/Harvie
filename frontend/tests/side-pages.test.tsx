@@ -28,7 +28,7 @@ test('registry has unique pages with accessible titles and descriptions', () => 
 test('API Keys shows a saved preview, verification and an empty password input', () => {
   const panel = renderPage(<ApiKeysPanel userId={userId} />, [[['model-settings', userId], {
     keys: [{ provider: 'groq', masked_preview: 'gsk_…a001', status: 'valid', updated_at: '2026-01-01T10:00:00Z' }],
-    options: { providers: { groq: 'Groq', custom: 'Custom provider' }, selected_provider: 'groq', custom_base_urls: [] },
+    options: { providers: { groq: 'Groq', custom: 'Custom provider' }, selected_provider: 'groq', fallback_provider: null, custom_base_urls: [] },
   }]]);
   assert.match(panel, /Your key/);
   assert.match(panel, /gsk_…a001/);
@@ -36,6 +36,14 @@ test('API Keys shows a saved preview, verification and an empty password input',
   assert.match(panel, /type="password"[^>]+value=""/);
   assert.match(panel, /Test connection/);
   assert.match(panel, /Restore automatic routing/);
+});
+
+test('automatic routing shows the configured fallback provider', () => {
+  const panel = renderPage(<ApiKeysPanel userId={userId} />, [[['model-settings', userId], {
+    keys: [],
+    options: { providers: { groq: 'Groq', openrouter: 'OpenRouter' }, selected_provider: null, fallback_provider: 'openrouter', custom_base_urls: [] },
+  }]]);
+  assert.match(panel, /Groq first, with OpenRouter as the fallback/);
 });
 
 test('Notices exposes unread and dismissal controls and a timestamp', () => {

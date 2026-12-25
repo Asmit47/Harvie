@@ -8,7 +8,9 @@ from harvie.core.config import settings
 from harvie.core.graph import compiled_graph
 from harvie.core.identity import get_request_user_id
 from harvie.core.llm import fallback_llm
+from harvie.core.llm_providers import AppModelError
 from harvie.core.tracing import build_run_config
+from harvie.core.turns import assistant_turn
 from harvie.integrations.catalog import CONNECTORS, auth_toolkit_name, cli_name
 from harvie.integrations.composio.session import IntegrationError, session_manager
 from harvie.memory.tier2_session import generate_session_id, get_thread_config
@@ -39,7 +41,15 @@ def ask_harvie(user_input: str, session_id: str | None = None) -> str:
         snapshot = compiled_graph.get_state(config)
         plan = _delegate_work_reply(sid, request, decision, handoff_context(snapshot.values, user_input))
         return plan["turns"][0]["content"]
-    result = compiled_graph.invoke({"user_input": user_input, "jev_decision": decision}, config=config)
+    try:
+        result = compiled_graph.invoke({"user_input": user_input, "jev_decision": decision}, config=config)
+    except AppModelError as exc:
+        if exc.status == "free_usage_limit":
+            from harvie.memory.conversation import read_state, write_state
+
+            history = read_state(sid).get("conversation_history", [])
+            write_state(sid, {"conversation_history": [*history, assistant_turn(str(exc), source="system")]})
+        return str(exc)
     return result["final_answer"]
 
 

@@ -43,6 +43,7 @@ class ConversationTurn(BaseModel):
     reply_to: str | None = None
     prompt_id: str | None = None
     choice_id: str | None = None
+    settings_view: Literal["api-keys"] | None = None
     reveal_on_first_visit: bool = False
     choices: list[ConversationChoice] = Field(default_factory=list)
     connections: list[ConnectionCard] = Field(default_factory=list)

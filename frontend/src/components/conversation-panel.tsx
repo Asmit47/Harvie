@@ -23,6 +23,7 @@ interface ConversationPanelProps {
   isThinking?: boolean;
   onSend: (message: string, choice?: MessageChoice) => void;
   onConnectionComplete: (workspace: WorkspaceResponse) => void;
+  onOpenApiKeys: () => void;
   onRetry?: () => void;
   onRemoveOutbound?: (localId: string) => void;
   onRetryOutbound?: (localId: string) => void;
@@ -39,6 +40,7 @@ export function ConversationPanel({
   isThinking = false,
   onSend,
   onConnectionComplete,
+  onOpenApiKeys,
   onRetry,
   onRemoveOutbound,
   onRetryOutbound,
@@ -156,6 +158,11 @@ export function ConversationPanel({
             transition={{ duration: 0.32 }}
           >
             <p>{message.content}</p>
+            {message.settings_view === 'api-keys' && (
+              <div className="conversation-choices">
+                <button type="button" onClick={onOpenApiKeys}>Open API Key Settings</button>
+              </div>
+            )}
             {message.id && failedByTurnId.has(message.id) && (
               <span className="conversation-queue-label">
                 didn't send

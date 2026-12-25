@@ -19,6 +19,7 @@ from harvie.core.llm_providers import (
     ProbeStatus,
     ProviderKeyError,
     build_personal_model,
+    configured_fallback_provider,
     custom_base_urls,
     default_key,
 )
@@ -65,6 +66,7 @@ class ProbeResult(BaseModel):
 class ProviderOptions(BaseModel):
     providers: dict[str, str]
     selected_provider: str | None
+    fallback_provider: str | None
     custom_base_urls: list[str]
 
 
@@ -159,6 +161,7 @@ def get_provider_options() -> ProviderOptions:
     return ProviderOptions(
         providers={name: provider.label for name, provider in PROVIDERS.items()},
         selected_provider=llm_keys.selected_provider(_require_user()),
+        fallback_provider=configured_fallback_provider(),
         custom_base_urls=custom_base_urls(),
     )
 

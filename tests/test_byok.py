@@ -226,8 +226,10 @@ def test_runtime_maps_error_without_falling_back_or_exposing_provider_response(a
     assert llm_keys.list_keys(as_user)[0]["status"] == "invalid_key"
 
 
-def test_saved_gemini_key_is_used_on_app_fallback(as_user, monkeypatch):
-    llm_keys.save_key(as_user, "gemini", SecretStr(KEY))
+@pytest.mark.parametrize("provider", ["gemini", "openrouter"])
+def test_saved_key_for_configured_fallback_is_used(as_user, monkeypatch, provider):
+    monkeypatch.setattr(settings, "HARVIE_FALLBACK_PROVIDER", provider)
+    llm_keys.save_key(as_user, provider, SecretStr(KEY))
     calls = []
 
     def broken():
@@ -239,4 +241,42 @@ def test_saved_gemini_key_is_used_on_app_fallback(as_user, monkeypatch):
 
     monkeypatch.setattr(llm, "build_personal_model", build)
     assert llm._LazyLLM(broken, broken, provider="groq").invoke("hello") == "reply"
-    assert calls == [("gemini", KEY)]
+    assert calls == [(provider, KEY)]
+
+
+def test_personal_rate_limit_retries_only_the_saved_key(as_user, monkeypatch):
+    llm_keys.save_key(as_user, "groq", SecretStr(KEY))
+    attempts = []
+
+    def limit(message, config):
+        attempts.append((message, config))
+        error = RuntimeError(KEY)
+        error.status_code = 429
+        raise error
+
+    def build(provider, key, **kwargs):
+        assert (provider, key) == ("groq", KEY)
+        return SimpleNamespace(invoke=limit)
+
+    def must_not_use_default():
+        pytest.fail("A rate-limited personal key must never switch credentials")
+
+    monkeypatch.setattr(llm, "build_personal_model", build)
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
+    lazy = llm._LazyLLM(must_not_use_default, must_not_use_default, provider="groq")
+    with pytest.raises(ProviderKeyError) as error:
+        lazy.invoke("hello")
+    assert error.value.status == "quota_exceeded"
+    assert KEY not in str(error.value)
+    assert attempts == [("hello", {"callbacks": []})] * 3
+    assert llm_keys.list_keys(as_user)[0]["status"] == "quota_exceeded"
+
+
+def test_alternative_app_settings_never_serialize_the_server_key(api_client, monkeypatch):
+    monkeypatch.setattr(settings, "HARVIE_FALLBACK_PROVIDER", "openrouter")
+    monkeypatch.setattr(settings, "HARVIE_FALLBACK_API_KEY", KEY)
+    options = api_client.get("/settings/llm")
+    keys = api_client.get("/settings/api-keys")
+    assert options.json()["fallback_provider"] == "openrouter"
+    assert {row["provider"]: row["status"] for row in keys.json()}["openrouter"] == "app_default"
+    assert KEY not in options.text + keys.text

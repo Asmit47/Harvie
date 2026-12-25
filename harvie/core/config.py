@@ -67,6 +67,9 @@ class Settings:
     GROQ_LLM_MODEL: str = _env("GROQ_LLM_MODEL", "openai/gpt-oss-120b")
     GROQ_QUICK_LLM_MODEL: str = _env("GROQ_QUICK_LLM_MODEL", "openai/gpt-oss-20b")
     GOOGLE_LLM_MODEL: str = _env("GOOGLE_LLM_MODEL", "gemini-3.5-flash")
+    HARVIE_FALLBACK_PROVIDER: str = _env("HARVIE_FALLBACK_PROVIDER", "gemini").strip().lower()
+    HARVIE_FALLBACK_API_KEY: str = _env("HARVIE_FALLBACK_API_KEY")
+    HARVIE_FALLBACK_MODEL: str = _env("HARVIE_FALLBACK_MODEL")
     NVIDIA_BASE_URL: str = (
         _env("NVIDIA_BASE_URL")
         or _env("NVIDIA_NIM_BASE_URL")

@@ -75,7 +75,7 @@ This walkthrough takes you from a fresh clone to the full app on `http://localho
 | PostgreSQL | **16** (Homebrew steps below) | Any reachable PostgreSQL instance works through `DATABASE_URL` |
 | `openssl` | any | Generates the shared proxy secret |
 
-You also need API keys for **Groq** and **Google Gemini** (the models) and **Clerk** (sign-in). Everything else is optional.
+You also need API keys for **Groq** (the primary model) and **Clerk** (sign-in). For model failover, configure **Google Gemini** or another [supported fallback provider](#model-routing).
 
 ### 1. Clone
 
@@ -112,7 +112,7 @@ Generate the shared secret that lets the Next.js proxy talk to the API:
 openssl rand -hex 32
 ```
 
-Then set at least these four values in `.env`:
+For a backend with the default Gemini fallback, set these values in `.env`:
 
 ```dotenv
 DATABASE_URL=postgresql://localhost:5432/harvie
@@ -203,7 +203,7 @@ Keep this key stable. A replacement key can't decrypt keys that were saved earli
 | `RuntimeError: DATABASE_URL is not configured` | `DATABASE_URL` is empty in `.env` |
 | API returns `401 {"detail":"Invalid authenticated proxy."}` | `HARVIE_API_PROXY_SECRET` differs between `.env` and `frontend/.env.local`, or isn't set |
 | Frontend returns `503 HARVIE_API_PROXY_SECRET is not configured.` | Add the secret to `frontend/.env.local` and restart `npm run dev` |
-| Log line `Groq API key invalid - running on Gemini fallback` | `GROQ_API_KEY` is missing or rejected. Chat continues on Gemini |
+| Log line `Groq API key missing` or `Groq API key rejected` | Check `GROQ_API_KEY`. Chat can continue on the configured fallback |
 | Port 8000 already in use | `lsof -ti :8000 \| xargs kill` |
 | Stop or restart Postgres | `brew services stop postgresql@16` or `brew services restart postgresql@16` |
 
@@ -220,10 +220,13 @@ Keep this key stable. A replacement key can't decrypt keys that were saved earli
 | `DATABASE_URL` | ✅ | (none) | PostgreSQL URL, e.g. `postgresql://localhost:5432/harvie`. A `postgres://` URL from Render is normalized automatically |
 | `HARVIE_API_PROXY_SECRET` | ✅ | (none) | Shared secret checked on every request except `/health`. Generate it with `openssl rand -hex 32` |
 | `GROQ_API_KEY` | ✅ | (none) | Primary chat and quick-tier models. Get one at [console.groq.com/keys](https://console.groq.com/keys) |
-| `GOOGLE_API_KEY` | ✅ | (none) | Gemini fallback model, also used for session summaries. Get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| `GOOGLE_API_KEY` | | (none) | Key for the default Gemini fallback. Get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
 | `GROQ_LLM_MODEL` | | `openai/gpt-oss-120b` | Deep-tier chat model |
 | `GROQ_QUICK_LLM_MODEL` | | `openai/gpt-oss-20b` | Quick-tier model for turns Jev marks `quick` |
-| `GOOGLE_LLM_MODEL` | | `gemini-3.5-flash` | Fallback model |
+| `GOOGLE_LLM_MODEL` | | `gemini-3.5-flash` | Default Gemini model |
+| `HARVIE_FALLBACK_PROVIDER` | | `gemini` | Server fallback provider. Supported values are `gemini`, `openai`, `anthropic`, `openrouter`, `deepseek`, `xai`, and `mistral` |
+| `HARVIE_FALLBACK_API_KEY` | | (none) | Server key for the configured fallback. Gemini can use `GOOGLE_API_KEY` |
+| `HARVIE_FALLBACK_MODEL` | | (provider default) | Override the fallback model ID for the server key. Choose a model that supports tool calling |
 | `COMPOSIO_API_KEY` | | (none) | Gmail, Calendar, Docs, Drive, Tasks, Slack, Stripe, and other connected apps. Get one from the [Composio dashboard](https://platform.composio.dev) |
 | `COMPOSIO_USER_ID` | | (none) | Fallback identity for local CLI use only. Web requests use the Clerk user ID |
 | `COMPOSIO_CACHE_DIR` | | `data/composio-cache` | Writable cache for the SDK and the app directory |
@@ -579,8 +582,12 @@ python -m harvie auth gmail      # also: calendar | docs | drive | tasks | slack
 |---|---|---|
 | Deep | Groq `GROQ_LLM_MODEL` (`openai/gpt-oss-120b`) | Default for every turn and for learning |
 | Quick | Groq `GROQ_QUICK_LLM_MODEL` (`openai/gpt-oss-20b`) | When the gate marks the turn `model_tier = quick`. The keyword fallback does this for short chat or answer messages under 80 characters |
-| Fallback | Gemini `GOOGLE_LLM_MODEL` (`gemini-3.5-flash`) | When the Groq call fails. Every fallback is tagged in LangSmith |
+| Fallback | Gemini `GOOGLE_LLM_MODEL` (`gemini-3.5-flash`) | On Groq quota, authentication, configuration, timeout, or service failures. The same fallback also handles CLI session summaries |
 | BYOK | The user's saved provider key | When a user has saved a key under **Settings → API Keys**. Errors from a personal key are reported to the user, and Harvie never silently switches credentials |
+
+To replace Gemini, set `HARVIE_FALLBACK_PROVIDER` and `HARVIE_FALLBACK_API_KEY` on the backend, and optionally set `HARVIE_FALLBACK_MODEL`. A saved personal key for the configured fallback takes precedence over its server key in automatic routing.
+
+Harvie retries rate-limited model calls up to twice per provider with a three-second total wait budget per provider. A `Retry-After` delay that exceeds the remaining budget triggers failover when available. Hard billing limits fail over immediately. Retries reuse the current model input, including tool results already gathered for the turn.
 
 ---
 
@@ -652,7 +659,7 @@ Harvie is set up to run the API on **Render** and the web app on **Vercel**.
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn harvie.api.main:app --host 0.0.0.0 --port $PORT`
 - `DATABASE_URL` is wired from the database, and `HARVIE_API_PROXY_SECRET` is generated for you.
-- Set `GROQ_API_KEY`, `GOOGLE_API_KEY`, `SUPERMEMORY_API_KEY`, `COMPOSIO_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `HARVIE_ALLOWED_ORIGINS`, and the `LANGSMITH_*` values in the Render dashboard.
+- Set `GROQ_API_KEY`, your [fallback settings](#model-routing), `SUPERMEMORY_API_KEY`, `COMPOSIO_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `HARVIE_ALLOWED_ORIGINS`, and the `LANGSMITH_*` values in the Render dashboard.
 
 **Frontend on Vercel.**
 

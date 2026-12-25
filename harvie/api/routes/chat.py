@@ -18,7 +18,7 @@ from harvie.core.identity import get_request_user_id
 from harvie.core.jev import gate_turn
 from harvie.core.routing import handoff_context
 from harvie.tasks.runner import task_worker
-from harvie.core.llm_providers import ProviderKeyError
+from harvie.core.llm_providers import AppModelError, ProviderKeyError
 from harvie.core.onboarding import WELCOME_SESSION_ID, completion_update, initial_state, normalize_onboarding_stage, plan_reply
 from harvie.core.state import HarvieState
 from harvie.core.tracing import annotate_current_run, build_run_config
@@ -473,6 +473,14 @@ def _chat_locked(request: ChatRequest) -> ChatResponse:
                     jev_decision=decision,
                 ),
             )
+        except AppModelError as exc:
+            if exc.status != "free_usage_limit":
+                status_code = 504 if exc.status == "timeout" else 503
+                raise HTTPException(status_code=status_code, detail=str(exc)) from None
+            result = read_state(session_id)
+            replies = [assistant_turn(str(exc), source="system", reply_to=turn_id, settings_view="api-keys")]
+            write_state(session_id, {"conversation_history": history + replies, "chat_request_id": None})
+            return _chat_response(session_id, request, replies, result if result.get("chat_request_id") == request_id else None)
         except ProviderKeyError:
             raise
         except Exception as exc:

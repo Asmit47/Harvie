@@ -43,6 +43,8 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
   const record = keys.find((entry) => entry.provider === provider);
   const label = options.providers[provider];
   const selected = options.selected_provider;
+  const fallback = options.fallback_provider;
+  const automaticRouting = fallback ? `Groq first, with ${options.providers[fallback]} as the fallback.` : 'Groq handles automatic routing.';
   const refresh = () => client.invalidateQueries({ queryKey });
 
   return (
@@ -52,7 +54,7 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
         <div className="min-w-0">
           <p className="side-section-title">{selected ? `Using ${options.providers[selected]}` : 'Automatic routing'}</p>
           <p className="mt-1 text-xs leading-5 text-zinc-400">
-            {selected ? 'Harvie uses your key for model replies and background work.' : 'Groq first, with Gemini as the fallback. A saved key replaces that provider’s app default.'}
+            {selected ? 'Harvie uses your key for model replies and background work.' : `${automaticRouting} A saved key replaces that provider’s app default.`}
           </p>
         </div>
         {selected && <div className="ml-auto"><StatusPill tone="good">Your key</StatusPill></div>}
@@ -73,7 +75,7 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
             </button>
           ))}
         </div>
-        {record && <KeyForm key={provider} record={record} label={label} selected={selected} customBaseUrls={options.custom_base_urls} refresh={refresh} />}
+        {record && <KeyForm key={provider} record={record} label={label} selected={selected} fallback={fallback} customBaseUrls={options.custom_base_urls} refresh={refresh} />}
       </div>
       <p className="flex items-start gap-2 text-xs leading-5 text-zinc-400">
         <LockKeyhole size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -83,10 +85,11 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
   );
 }
 
-function KeyForm({ record, label, selected, customBaseUrls, refresh }: {
+function KeyForm({ record, label, selected, fallback, customBaseUrls, refresh }: {
   record: ApiKeySummary;
   label: string;
   selected: string | null;
+  fallback: string | null;
   customBaseUrls: string[];
   refresh: () => Promise<void>;
 }) {
@@ -150,7 +153,7 @@ function KeyForm({ record, label, selected, customBaseUrls, refresh }: {
           <h2 id="provider-title" className="side-section-title">{label}</h2>
           <p className="mt-1 text-xs leading-5 text-zinc-400">
             {selected === provider ? 'Selected for chat' : provider === 'groq' ? 'Primary model in automatic routing'
-              : provider === 'gemini' ? 'Fallback model in automatic routing' : 'Available when selected for chat'}
+              : provider === fallback ? 'Fallback model in automatic routing' : 'Available when selected for chat'}
           </p>
         </div>
         <StatusPill tone={hasSaved ? 'good' : 'neutral'}>
