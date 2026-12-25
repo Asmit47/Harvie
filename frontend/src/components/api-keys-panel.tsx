@@ -39,12 +39,19 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
   if (query.isPending) return <SideLoading label="Loading model providers…" />;
   if (query.isError && !query.data) return <SideError onRetry={() => void query.refetch()}>Couldn’t load your API keys.</SideError>;
   const { keys, options } = query.data!;
-  const provider = picked ?? options.selected_provider ?? 'groq';
+  const legacyRoute = options.fallback_provider ? ['groq', options.fallback_provider] : ['groq'];
+  const primaryRoute = options.primary_route ?? legacyRoute;
+  const quickRoute = options.quick_route ?? legacyRoute;
+  const [primary] = primaryRoute;
+  const [quick] = quickRoute;
+  const provider = picked ?? options.selected_provider ?? primary ?? quick ?? Object.keys(options.providers)[0];
   const record = keys.find((entry) => entry.provider === provider);
   const label = options.providers[provider];
   const selected = options.selected_provider;
-  const fallback = options.fallback_provider;
-  const automaticRouting = fallback ? `Groq first, with ${options.providers[fallback]} as the fallback.` : 'Groq handles automatic routing.';
+  const routes = [
+    { label: 'Chat and work', providers: primaryRoute },
+    { label: 'Quick tasks', providers: quickRoute },
+  ].filter((route) => route.providers.length);
   const refresh = () => client.invalidateQueries({ queryKey });
 
   return (
@@ -53,9 +60,11 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
         <span className="side-symbol"><Radio size={17} aria-hidden="true" /></span>
         <div className="min-w-0">
           <p className="side-section-title">{selected ? `Using ${options.providers[selected]}` : 'Automatic routing'}</p>
-          <p className="mt-1 text-xs leading-5 text-zinc-400">
-            {selected ? 'Harvie uses your key for model replies and background work.' : `${automaticRouting} A saved key replaces that provider’s app default.`}
-          </p>
+          {selected ? (
+            <p className="mt-1 text-xs leading-5 text-zinc-400">Harvie uses your key for model replies and background work.</p>
+          ) : routes.map((route) => (
+            <p key={route.label} className="mt-1 text-xs leading-5 text-zinc-400">{route.label} · {route.providers.map((id) => options.providers[id]).join(' → ')}</p>
+          ))}
         </div>
         {selected && <div className="ml-auto"><StatusPill tone="good">Your key</StatusPill></div>}
       </div>
@@ -75,7 +84,10 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
             </button>
           ))}
         </div>
-        {record && <KeyForm key={provider} record={record} label={label} selected={selected} fallback={fallback} customBaseUrls={options.custom_base_urls} refresh={refresh} />}
+        {record && <KeyForm key={provider} record={record} label={label} selected={selected}
+          routingRole={provider === primary ? 'Chat and work' : provider === quick ? 'Quick tasks'
+            : [...primaryRoute, ...quickRoute].includes(provider) ? 'Automatic fallback' : null}
+          blockedReason={options.personal_provider_blocks?.[provider]} customBaseUrls={options.custom_base_urls} refresh={refresh} />}
       </div>
       <p className="flex items-start gap-2 text-xs leading-5 text-zinc-400">
         <LockKeyhole size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -85,11 +97,12 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
   );
 }
 
-function KeyForm({ record, label, selected, fallback, customBaseUrls, refresh }: {
+function KeyForm({ record, label, selected, routingRole, blockedReason, customBaseUrls, refresh }: {
   record: ApiKeySummary;
   label: string;
   selected: string | null;
-  fallback: string | null;
+  routingRole: string | null;
+  blockedReason?: string;
   customBaseUrls: string[];
   refresh: () => Promise<void>;
 }) {
@@ -105,7 +118,6 @@ function KeyForm({ record, label, selected, fallback, customBaseUrls, refresh }:
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const hasDraft = Boolean(key.trim());
   const ready = hasDraft && (!custom || Boolean(model.trim() && baseUrl && customBaseUrls.includes(baseUrl)));
-  const active = selected === provider || (!selected && provider === 'groq');
   const updated = record.updated_at ? new Date(record.updated_at) : null;
 
   const getInput = (): KeyInput => ({ key, ...(custom && { model, base_url: baseUrl }) });
@@ -152,8 +164,7 @@ function KeyForm({ record, label, selected, fallback, customBaseUrls, refresh }:
         <div className="min-w-0 flex-1">
           <h2 id="provider-title" className="side-section-title">{label}</h2>
           <p className="mt-1 text-xs leading-5 text-zinc-400">
-            {selected === provider ? 'Selected for chat' : provider === 'groq' ? 'Primary model in automatic routing'
-              : provider === fallback ? 'Fallback model in automatic routing' : 'Available when selected for chat'}
+            {blockedReason ?? (selected === provider ? 'Selected for chat' : routingRole ?? 'Available when selected for chat')}
           </p>
         </div>
         <StatusPill tone={hasSaved ? 'good' : 'neutral'}>
@@ -210,9 +221,9 @@ function KeyForm({ record, label, selected, fallback, customBaseUrls, refresh }:
           {hasSaved && <button type="button" className="side-button side-button-quiet" disabled={Boolean(pending)} onClick={() => void run('remove')}>{pending === 'remove' ? 'Removing…' : 'Remove'}</button>}
         </div>
       </form>
-      {hasSaved && (selected === provider || !active) && (
+      {hasSaved && (
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-3">
-          <button type="button" className="side-button" onClick={() => void run('select')} disabled={Boolean(pending)}>
+          <button type="button" className="side-button" onClick={() => void run('select')} disabled={Boolean(pending) || (Boolean(blockedReason) && selected !== provider)}>
             {pending === 'select' ? 'Updating…' : selected === provider ? 'Restore automatic routing' : 'Use for chat'}
           </button>
         </div>

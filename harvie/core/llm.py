@@ -5,6 +5,8 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
+from threading import Lock
 from typing import Any, TypeVar
 
 from httpx import Client
@@ -17,10 +19,10 @@ from harvie.core.llm_keys import KeyStorageError, SavedKey, find_key, read_key, 
 from harvie.core.llm_providers import (
     AppModelError,
     ProviderKeyError,
+    app_route,
     build_app_model,
     build_personal_model,
     classify_provider_error,
-    configured_fallback_provider,
     model_failure,
 )
 
@@ -29,6 +31,8 @@ T = TypeVar("T")
 _provider_request: ContextVar[bool] = ContextVar("harvie_llm_provider_request", default=False)
 _RATE_LIMIT_ATTEMPTS = 3
 _RATE_LIMIT_WAIT_BUDGET = 3.0  # seconds per provider, across retries
+_PROVIDER_COOLDOWN = 15.0  # seconds after exhaustion without a longer Retry-After
+_cooldown_lock = Lock()
 
 
 class _ProviderLogFilter(logging.Filter):
@@ -42,10 +46,6 @@ for _sdk_logger in (
     "httpx", "httpcore.http11", "httpcore.http2",
 ):
     logging.getLogger(_sdk_logger).addFilter(_ProviderLogFilter())
-
-
-def _build_fallback_llm():
-    return build_app_model(configured_fallback_provider())
 
 
 def _note_llm_fallback(primary: str, fallback: str, failure: AppModelError) -> None:
@@ -81,7 +81,7 @@ def _invoke_model(operation: Callable[[], T]) -> T:
             break
         time.sleep(delay)
         remaining_wait -= delay
-    raise AppModelError(failure.status)
+    raise AppModelError(failure.status, retry_after=failure.retry_after)
 
 
 def personal_call(provider: str, operation: Callable[[], T]) -> T:
@@ -114,28 +114,20 @@ class _LazyInvocation:
 class _LazyLLM:
     def __init__(
         self,
-        builder: Callable[[], Any],
-        fallback_builder: Callable[[], Any] | None = None,
+        builders: dict[str, Callable[[], Any]],
         *,
-        provider: str | None = None,
         quick: bool = False,
+        exhausted_until: dict[str, float] | None = None,
     ):
-        self._builder = builder
-        self._fallback_builder = fallback_builder
-        self._provider = provider
+        self._builders = builders
         self._quick = quick
-        self._client = None
-        self._fallback_client = None
+        self._clients = {}
+        self._exhausted_until = {} if exhausted_until is None else exhausted_until
 
-    def _get_client(self):
-        if self._client is None:
-            self._client = self._builder()
-        return self._client
-
-    def _get_fallback_client(self):
-        if self._fallback_client is None:
-            self._fallback_client = self._fallback_builder()
-        return self._fallback_client
+    def _get_client(self, provider: str):
+        if provider not in self._clients:
+            self._clients[provider] = self._builders[provider]()
+        return self._clients[provider]
 
     def bind_tools(self, tools):
         return _LazyInvocation(self, lambda client, provider: client.bind_tools(tools))
@@ -174,12 +166,12 @@ class _LazyLLM:
         record_status(user_id, saved, "valid")
         return result
 
-    def _invoke_app(self, get_client, provider, bind, input, config, **kwargs):
+    def _invoke_app(self, provider, bind, input, config, **kwargs):
         # Trace the sanitized boundary, outside the SDK and its error callbacks.
         with trace("harvie:model", run_type="llm", inputs={"input": input}, metadata={"provider": provider}) as run:
             with _private_provider_request():
                 try:
-                    client = get_client()
+                    client = self._get_client(provider)
                 except Exception as exc:
                     status = model_failure(exc).status
                     failure = "configuration" if status == "error" else status
@@ -196,44 +188,52 @@ class _LazyLLM:
 
     def _invoke(self, bind, input, config, **kwargs):
         user_id = get_request_user_id()
-        if user_id and self._provider:
-            saved = find_key(user_id, self._provider, prefer_selected=True)
+        primary = next(iter(self._builders), "groq")
+        if user_id:
+            saved = find_key(user_id, primary, prefer_selected=True)
+            if not saved and primary != "groq" and "groq" in self._builders:
+                # Keep existing automatic BYOK users on their saved Groq key.
+                saved = find_key(user_id, "groq")
             if saved:
                 # Never silently change credentials or provider on a BYOK error.
                 return self._invoke_personal(user_id, saved, bind, input, quick=self._quick, **kwargs)
 
-        provider = self._provider or ""
-        try:
-            return self._invoke_app(self._get_client, provider, bind, input, config, **kwargs)
-        except AppModelError as exc:
-            fallback_provider = configured_fallback_provider()
-            if self._fallback_builder is None or fallback_provider is None or exc.status == "error":
-                raise
-            primary_error = exc
-
-        if user_id and self._provider:
-            fallback_key = find_key(user_id, fallback_provider)
+        failures: dict[str, AppModelError] = {}
+        for provider in self._builders:
+            fallback_key = find_key(user_id, provider) if user_id and provider != primary else None
+            if not fallback_key and time.monotonic() < self._exhausted_until.get(provider, 0):
+                failures[provider] = AppModelError("quota_exceeded")
+                continue
+            if failures:
+                previous = next(reversed(failures))
+                _note_llm_fallback(previous, provider, failures[previous])
             if fallback_key:
-                _note_llm_fallback(provider, fallback_provider, primary_error)
                 return self._invoke_personal(user_id, fallback_key, bind, input, quick=False, **kwargs)
+            try:
+                return self._invoke_app(provider, bind, input, config, **kwargs)
+            except AppModelError as exc:
+                if exc.status == "error":
+                    raise
+                failures[provider] = exc
+                if exc.status == "quota_exceeded":
+                    until = time.monotonic() + max(_PROVIDER_COOLDOWN, exc.retry_after or 0)
+                    with _cooldown_lock:
+                        self._exhausted_until[provider] = max(until, self._exhausted_until.get(provider, 0))
 
-        _note_llm_fallback(provider, fallback_provider, primary_error)
-        try:
-            return self._invoke_app(self._get_fallback_client, fallback_provider, bind, input, config, **kwargs)
-        except AppModelError as exc:
-            fallback_error = exc
-        if fallback_error.status == primary_error.status == "quota_exceeded":
+        available_failures = [error for error in failures.values() if error.status != "configuration"]
+        if available_failures and all(error.status == "quota_exceeded" for error in available_failures):
             raise AppModelError("free_usage_limit")
-        if fallback_error.status in ("quota_exceeded", "configuration") and primary_error.status != "quota_exceeded":
-            raise primary_error
-        raise fallback_error
+        for error in reversed(available_failures):
+            if error.status != "quota_exceeded":
+                raise error
+        raise next(reversed(failures.values()), AppModelError("configuration"))
 
     def invoke(self, input, config=None, **kwargs):
         return self._invoke(lambda client, provider: client, input, config, **kwargs)
 
 
 def check_groq_api_key() -> None:
-    """Validate the primary Groq key once at startup. Never raises and never logs the key."""
+    """Validate the Groq key once at startup. Never raises and never logs the key."""
     if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
         return
     if not settings.GROQ_API_KEY:
@@ -254,9 +254,19 @@ def check_groq_api_key() -> None:
         logger.warning("Groq startup check failed (HTTP %s)", response.status_code)
 
 
-chat_llm = _LazyLLM(lambda: build_app_model("groq"), _build_fallback_llm, provider="groq")
-quick_llm = _LazyLLM(lambda: build_app_model("groq", quick=True), _build_fallback_llm, provider="groq", quick=True)
-fallback_llm = _LazyLLM(_build_fallback_llm, provider=configured_fallback_provider())
+_app_exhausted_until: dict[str, float] = {}
+
+
+def _app_llm(*, quick: bool = False) -> _LazyLLM:
+    builders = {
+        provider: partial(build_app_model, provider, model=model, quick=quick)
+        for provider, model in app_route(quick=quick).items()
+    }
+    return _LazyLLM(builders, quick=quick, exhausted_until=_app_exhausted_until)
+
+
+chat_llm = _app_llm()
+quick_llm = _app_llm(quick=True)
 
 # Keep the original import path for chat generation and tool binding.
 llm = chat_llm

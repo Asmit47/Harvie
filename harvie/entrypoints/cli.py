@@ -7,7 +7,7 @@ from langsmith import traceable
 from harvie.core.config import settings
 from harvie.core.graph import compiled_graph
 from harvie.core.identity import get_request_user_id
-from harvie.core.llm import fallback_llm
+from harvie.core.llm import chat_llm
 from harvie.core.llm_providers import AppModelError
 from harvie.core.tracing import build_run_config
 from harvie.core.turns import assistant_turn
@@ -81,7 +81,7 @@ def close_session(session_id: str | None = None) -> str | None:
         ),
         HumanMessage(content=conversation_text),
     ]
-    summary = fallback_llm.invoke(messages).content
+    summary = chat_llm.invoke(messages).content
 
     knowledge_base.add(
         content=summary,

@@ -28,7 +28,7 @@ test('registry has unique pages with accessible titles and descriptions', () => 
 test('API Keys shows a saved preview, verification and an empty password input', () => {
   const panel = renderPage(<ApiKeysPanel userId={userId} />, [[['model-settings', userId], {
     keys: [{ provider: 'groq', masked_preview: 'gsk_…a001', status: 'valid', updated_at: '2026-01-01T10:00:00Z' }],
-    options: { providers: { groq: 'Groq', custom: 'Custom provider' }, selected_provider: 'groq', fallback_provider: null, custom_base_urls: [] },
+    options: { providers: { groq: 'Groq', custom: 'Custom provider' }, selected_provider: 'groq', fallback_provider: null, primary_route: ['groq'], quick_route: ['groq'], custom_base_urls: [] },
   }]]);
   assert.match(panel, /Your key/);
   assert.match(panel, /gsk_…a001/);
@@ -41,9 +41,13 @@ test('API Keys shows a saved preview, verification and an empty password input',
 test('automatic routing shows the configured fallback provider', () => {
   const panel = renderPage(<ApiKeysPanel userId={userId} />, [[['model-settings', userId], {
     keys: [],
-    options: { providers: { groq: 'Groq', openrouter: 'OpenRouter' }, selected_provider: null, fallback_provider: 'openrouter', custom_base_urls: [] },
+    options: {
+      providers: { cloudflare: 'Cloudflare', groq: 'Groq', openrouter: 'OpenRouter' }, selected_provider: null,
+      fallback_provider: 'openrouter', primary_route: ['cloudflare', 'groq', 'openrouter'], quick_route: ['groq', 'openrouter'], custom_base_urls: [],
+    },
   }]]);
-  assert.match(panel, /Groq first, with OpenRouter as the fallback/);
+  assert.match(panel, /Chat and work · Cloudflare → Groq → OpenRouter/);
+  assert.match(panel, /Quick tasks · Groq → OpenRouter/);
 });
 
 test('Notices exposes unread and dismissal controls and a timestamp', () => {

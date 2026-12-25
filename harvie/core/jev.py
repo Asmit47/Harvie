@@ -21,6 +21,7 @@ from typesafe_sdk import RetryPolicy, TypeSafeClient
 from harvie.core.config import settings
 
 logger = logging.getLogger(__name__)
+_QUICK_GREETINGS = {"hi", "hello", "hey", "thanks", "thank you", "good morning", "good evening"}
 
 # Tool groups Jev can switch on. Keys align with harvie.tools.APP_GROUPS.
 GATED_APPS = (
@@ -173,7 +174,12 @@ def _fallback_decision(user_input: str) -> JevTurnDecision:
     if not decision.progress and (wants_work(user_input) or complex_job(user_input)):
         decision.turn_kind = "work"
     decision.needs_persona = decision.mode not in ("chat", "status")
-    decision.model_tier = "quick" if len(user_input) < 80 and decision.mode in ("chat", "answer") else "deep"
+    small_task = len(user_input) < 120 and re.match(
+        r"(?:please )?(?:classify|categorize|label|define|convert|calculate)\b", lowered.strip(),
+    )
+    simple = normalized(user_input) in _QUICK_GREETINGS or small_task
+    if simple and decision.turn_kind == "chat" and decision.mode in ("chat", "answer") and not decision.relevant_apps:
+        decision.model_tier = "quick"
     # Only obvious preference language should pay for a learning call. Commitments
     # stay on their own phrases below, so a timeout does not learn from every turn.
     decision.has_preference_signal = any(hint in lowered for hint in (
@@ -204,7 +210,7 @@ def gate_turn(
 ) -> JevTurnDecision:
     """Decide everything about a turn in one Jev call: kind, mode, apps to
     load, context sources, model tier, and whether post-turn learning runs."""
-    if is_progress(user_input) or normalized(user_input) in {"hi", "hello", "hey", "thanks", "thank you"}:
+    if is_progress(user_input) or normalized(user_input) in _QUICK_GREETINGS:
         return _fallback_decision(user_input)
     if not user_input.strip():
         return _fallback_decision(user_input)
@@ -246,8 +252,8 @@ def gate_turn(
         "model_tier": _choice(
             "Which model tier this turn deserves",
             {
-                "quick": "Short factual or conversational reply a lighter, faster model handles just as well",
-                "deep": "Complex reasoning, planning, tool orchestration, or long structured output",
+                "quick": "Simple greeting, classification, or small straightforward task where speed matters",
+                "deep": "Normal conversation, research, planning, tool orchestration, or complex work",
             },
         ),
         "has_preference_signal": _noul("The message reveals a stable preference, working habit, or correction worth remembering about the user"),
@@ -286,7 +292,8 @@ def gate_turn(
     decision.needs_loops = loops.get("choice") if loops.get("choice") in ("none", "relevant", "all") else "relevant"
     decision.needs_persona = bool((answers.get("needs_persona") or {}).get("noul", 1) >= 0.5)
     tier = answers.get("model_tier") or {}
-    decision.model_tier = tier.get("choice") if tier.get("choice") in ("quick", "deep") else "deep"
+    if tier.get("choice") == "quick" and decision.turn_kind != "work" and decision.mode != "research":
+        decision.model_tier = "quick"
     decision.has_preference_signal = bool((answers.get("has_preference_signal") or {}).get("noul", 1) >= 0.5)
     decision.has_commitment = bool((answers.get("has_commitment") or {}).get("noul", 0) >= 0.5)
 

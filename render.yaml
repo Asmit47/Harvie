@@ -13,7 +13,13 @@ services:
           property: connectionString
       - key: HARVIE_API_PROXY_SECRET
         generateValue: true
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
       - key: GROQ_API_KEY
+        sync: false
+      - key: REQUESTY_API_KEY
         sync: false
       - key: GOOGLE_API_KEY
         sync: false

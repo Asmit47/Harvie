@@ -58,6 +58,10 @@ class Settings:
 
     GROQ_API_KEY: str = _env("GROQ_API_KEY", "")
     GOOGLE_API_KEY: str = _env("GOOGLE_API_KEY", "")
+    CLOUDFLARE_ACCOUNT_ID: str = _env("CLOUDFLARE_ACCOUNT_ID")
+    CLOUDFLARE_API_TOKEN: str = _env("CLOUDFLARE_API_TOKEN")
+    REQUESTY_API_KEY: str = _env("REQUESTY_API_KEY")
+    HARVIE_ALLOW_REQUESTY_NVIDIA_USER_DATA: bool = _env("HARVIE_ALLOW_REQUESTY_NVIDIA_USER_DATA").strip().lower() == "true"
     SUPERMEMORY_API_KEY: str = _env("SUPERMEMORY_API_KEY", "")
     COMPOSIO_API_KEY: str = _env("COMPOSIO_API_KEY", "")
     COMPOSIO_USER_ID: str = _env("COMPOSIO_USER_ID", "")
@@ -67,7 +71,13 @@ class Settings:
     GROQ_LLM_MODEL: str = _env("GROQ_LLM_MODEL", "openai/gpt-oss-120b")
     GROQ_QUICK_LLM_MODEL: str = _env("GROQ_QUICK_LLM_MODEL", "openai/gpt-oss-20b")
     GOOGLE_LLM_MODEL: str = _env("GOOGLE_LLM_MODEL", "gemini-3.5-flash")
-    HARVIE_FALLBACK_PROVIDER: str = _env("HARVIE_FALLBACK_PROVIDER", "gemini").strip().lower()
+    HARVIE_PRIMARY_PROVIDER: str = _env("HARVIE_PRIMARY_PROVIDER", "cloudflare").strip().lower()
+    HARVIE_PRIMARY_MODEL: str = _env("HARVIE_PRIMARY_MODEL")
+    HARVIE_QUICK_PROVIDER: str = _env("HARVIE_QUICK_PROVIDER", "groq").strip().lower()
+    HARVIE_QUICK_MODEL: str = _env("HARVIE_QUICK_MODEL")
+    HARVIE_DEEP_FALLBACK_PROVIDER: str = _env("HARVIE_DEEP_FALLBACK_PROVIDER", "groq").strip().lower()
+    HARVIE_DEEP_FALLBACK_MODEL: str = _env("HARVIE_DEEP_FALLBACK_MODEL")
+    HARVIE_FALLBACK_PROVIDER: str = _env("HARVIE_FALLBACK_PROVIDER", "requesty").strip().lower()
     HARVIE_FALLBACK_API_KEY: str = _env("HARVIE_FALLBACK_API_KEY")
     HARVIE_FALLBACK_MODEL: str = _env("HARVIE_FALLBACK_MODEL")
     NVIDIA_BASE_URL: str = (

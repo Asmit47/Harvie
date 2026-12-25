@@ -69,6 +69,9 @@ export interface ProviderOptions {
   providers: Record<string, string>;
   selected_provider: string | null;
   fallback_provider: string | null;
+  primary_route?: string[];
+  quick_route?: string[];
+  personal_provider_blocks?: Record<string, string>;
   custom_base_urls: string[];
 }
 

@@ -42,6 +42,7 @@ def load_context(state: HarvieState) -> HarvieState:
         "jev_decision": decision,
         "messages": [],
         "tool_calls_used": 0,
+        "completed_tool_actions": {},
         "tool_failures": [],
         "incomplete_reason": "",
         "approvals": [],

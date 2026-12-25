@@ -16,12 +16,15 @@ from harvie.core.llm import personal_call
 from harvie.core.llm_keys import KeyStorageError, KeySummary
 from harvie.core.llm_providers import (
     PROVIDERS,
+    REQUESTY_USER_DATA_DISABLED,
     ProbeStatus,
     ProviderKeyError,
+    app_route,
     build_personal_model,
     configured_fallback_provider,
     custom_base_urls,
     default_key,
+    requesty_user_data_disabled,
 )
 
 
@@ -67,6 +70,9 @@ class ProviderOptions(BaseModel):
     providers: dict[str, str]
     selected_provider: str | None
     fallback_provider: str | None
+    primary_route: list[str]
+    quick_route: list[str]
+    personal_provider_blocks: dict[str, str]
     custom_base_urls: list[str]
 
 
@@ -97,11 +103,12 @@ def _key_input(provider: str, request: KeyInput) -> tuple[SecretStr, str | None,
 
 
 def _default_summary(provider: str) -> KeySummary:
+    routed = provider in app_route() or provider in app_route(quick=True)
     return {
         "provider": provider,
         "masked_preview": None,
         "updated_at": None,
-        "status": "app_default" if default_key(provider) else "not_configured",
+        "status": "app_default" if routed and default_key(provider) else "not_configured",
     }
 
 
@@ -158,10 +165,16 @@ def test_key(provider: str, request: KeyInput | None = None) -> ProbeResult:
 
 @router.get("/llm")
 def get_provider_options() -> ProviderOptions:
+    primary_route = list(app_route())
+    quick_route = list(app_route(quick=True))
+    fallback = configured_fallback_provider()
     return ProviderOptions(
         providers={name: provider.label for name, provider in PROVIDERS.items()},
         selected_provider=llm_keys.selected_provider(_require_user()),
-        fallback_provider=configured_fallback_provider(),
+        fallback_provider=fallback if fallback in primary_route or fallback in quick_route else None,
+        primary_route=primary_route,
+        quick_route=quick_route,
+        personal_provider_blocks={"requesty": REQUESTY_USER_DATA_DISABLED} if requesty_user_data_disabled("requesty") else {},
         custom_base_urls=custom_base_urls(),
     )
 
@@ -171,6 +184,8 @@ def put_provider_preference(request: PreferenceInput) -> PreferenceInput:
     user_id = _require_user()
     if request.provider is not None:
         _require_provider(request.provider)
+        if requesty_user_data_disabled(request.provider):
+            raise HTTPException(409, REQUESTY_USER_DATA_DISABLED)
     if not llm_keys.select_provider(user_id, request.provider):
         raise HTTPException(409, "Save an API key for this provider before selecting it.")
     return request

@@ -78,9 +78,19 @@ def test_gate_turn_parses_jev_answers(monkeypatch):
     assert decision.mode == "action"
     assert decision.needs_loops == "none"
     assert decision.needs_persona is False
-    assert decision.model_tier == "quick"
+    assert decision.model_tier == "deep"
     assert decision.urgency == 3
     assert decision.relevant_apps == {"gmail"}
+
+
+def test_quick_tier_is_for_simple_tasks_and_never_research(monkeypatch):
+    assert _fallback_decision("Good morning").model_tier == "quick"
+    assert _fallback_decision("Classify this review: excellent").model_tier == "quick"
+    assert _fallback_decision("Tell me about your approach").model_tier == "deep"
+    monkeypatch.setattr("harvie.core.jev.jev_evaluate", lambda *args: {
+        "mode": {"choice": "research"}, "model_tier": {"choice": "quick"},
+    })
+    assert gate_turn("Compare A with B").model_tier == "deep"
 
 
 def test_gate_turn_ignores_malformed_answers(monkeypatch):

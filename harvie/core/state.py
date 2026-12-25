@@ -27,6 +27,7 @@ class HarvieState(TypedDict, total=False):
     # Tool-call loop
     messages: List[Any]
     tool_calls_used: int
+    completed_tool_actions: dict[str, str]
     result_refs: List[str]
     tool_failures: List[str]
     incomplete_reason: str

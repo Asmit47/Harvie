@@ -27,6 +27,27 @@ def encryption(monkeypatch):
     monkeypatch.setattr(settings, "HARVIE_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 
+def test_requesty_synthetic_probe_is_available_when_user_data_is_disabled(api_client, monkeypatch):
+    monkeypatch.setattr(settings, "REQUESTY_API_KEY", OTHER_KEY)
+    monkeypatch.setattr(settings, "HARVIE_ALLOW_REQUESTY_NVIDIA_USER_DATA", False)
+    messages = []
+
+    def build(provider, key, *, probe, **kwargs):
+        assert (provider, key, probe) == ("requesty", KEY, True)
+        return SimpleNamespace(invoke=lambda message, config: messages.append(message))
+
+    monkeypatch.setattr(api_keys, "build_personal_model", build)
+    options = api_client.get("/settings/llm").json()
+    assert "requesty" not in options["primary_route"] + options["quick_route"]
+    assert options["fallback_provider"] is None
+    assert "disabled user data" in options["personal_provider_blocks"]["requesty"]
+    endpoint = "/settings/api-keys/requesty"
+    assert api_client.put(endpoint, json={"key": KEY}).status_code == 200
+    assert api_client.post(f"{endpoint}/test").json()["status"] == "valid"
+    assert api_client.put("/settings/llm", json={"provider": "requesty"}).status_code == 409
+    assert messages == ["Reply with OK."]
+
+
 def test_key_lifecycle_encryption_and_user_isolation(api_client, as_user, monkeypatch):
     monkeypatch.setattr(settings, "GROQ_API_KEY", "fake-app-default")
     endpoint = "/settings/api-keys/groq"
@@ -186,7 +207,7 @@ def test_cached_tool_and_structured_wrappers_resolve_concurrent_users(as_user, m
             return self.value
 
     monkeypatch.setattr(llm, "build_personal_model", lambda provider, key, **kwargs: Client(key))
-    lazy = llm._LazyLLM(lambda: Client("app"), provider="groq")
+    lazy = llm._LazyLLM({"groq": lambda: Client("app")})
 
     def invoke(wrapper, user):
         token = set_request_user_id(user)
@@ -218,7 +239,7 @@ def test_runtime_maps_error_without_falling_back_or_exposing_provider_response(a
         pytest.fail("A bad personal key must not use app defaults")
 
     monkeypatch.setattr(llm, "build_personal_model", lambda *args, **kwargs: Client())
-    lazy = llm._LazyLLM(must_not_use_default, must_not_use_default, provider="groq")
+    lazy = llm._LazyLLM({"groq": must_not_use_default, "gemini": must_not_use_default})
     with caplog.at_level(logging.DEBUG), pytest.raises(ProviderKeyError) as error:
         lazy.invoke("hello")
     assert error.value.status == "invalid_key"
@@ -240,7 +261,7 @@ def test_saved_key_for_configured_fallback_is_used(as_user, monkeypatch, provide
         return SimpleNamespace(invoke=lambda *args: "reply")
 
     monkeypatch.setattr(llm, "build_personal_model", build)
-    assert llm._LazyLLM(broken, broken, provider="groq").invoke("hello") == "reply"
+    assert llm._LazyLLM({"groq": broken, provider: broken}).invoke("hello") == "reply"
     assert calls == [(provider, KEY)]
 
 
@@ -263,13 +284,27 @@ def test_personal_rate_limit_retries_only_the_saved_key(as_user, monkeypatch):
 
     monkeypatch.setattr(llm, "build_personal_model", build)
     monkeypatch.setattr(llm.time, "sleep", lambda _: None)
-    lazy = llm._LazyLLM(must_not_use_default, must_not_use_default, provider="groq")
+    lazy = llm._LazyLLM({"groq": must_not_use_default, "gemini": must_not_use_default})
     with pytest.raises(ProviderKeyError) as error:
         lazy.invoke("hello")
     assert error.value.status == "quota_exceeded"
     assert KEY not in str(error.value)
     assert attempts == [("hello", {"callbacks": []})] * 3
     assert llm_keys.list_keys(as_user)[0]["status"] == "quota_exceeded"
+
+
+def test_existing_groq_key_keeps_precedence_on_the_cloudflare_route(as_user, monkeypatch):
+    llm_keys.save_key(as_user, "groq", SecretStr(KEY))
+
+    def fail():
+        pytest.fail("Existing automatic BYOK should avoid app credentials")
+
+    def build(provider, key, **kwargs):
+        assert (provider, key) == ("groq", KEY)
+        return SimpleNamespace(invoke=lambda *args: "reply")
+
+    monkeypatch.setattr(llm, "build_personal_model", build)
+    assert llm._LazyLLM({"cloudflare": fail, "groq": fail, "requesty": fail}).invoke("hello") == "reply"
 
 
 def test_alternative_app_settings_never_serialize_the_server_key(api_client, monkeypatch):

@@ -16,7 +16,7 @@
 </p>
 <p>
   <img alt="Groq" src="https://img.shields.io/badge/LLM-Groq-F55036?style=flat-square&labelColor=18181B" />
-  <img alt="Gemini fallback" src="https://img.shields.io/badge/Fallback-Gemini-8E75B2?style=flat-square&logo=googlegemini&logoColor=white&labelColor=18181B" />
+  <img alt="Cloudflare Workers AI" src="https://img.shields.io/badge/LLM-Cloudflare-F38020?style=flat-square&logo=cloudflare&logoColor=white&labelColor=18181B" />
   <img alt="Clerk auth" src="https://img.shields.io/badge/Auth-Clerk-6C47FF?style=flat-square&logo=clerk&logoColor=white&labelColor=18181B" />
   <img alt="Composio tools" src="https://img.shields.io/badge/Tools-Composio-A3E635?style=flat-square&labelColor=18181B" />
   <img alt="Supermemory" src="https://img.shields.io/badge/Knowledge-Supermemory-F4C98A?style=flat-square&labelColor=18181B" />
@@ -57,7 +57,7 @@ Chat handles simple progress questions from tracked Work and commitments. For ot
 | ✅ | **Approve before acting**: external changes proposed in Chat or Work become `pending_actions` that you approve, edit, or reject on the Notices page | `harvie/memory/pending_actions.py` |
 | 📚 | **Post-turn learning**: when Jev flags a preference or commitment, a background thread extracts persona fields, preferences, and commitments, and stores them with confidence and provenance | `harvie/memory/learning_worker.py` |
 | 🔌 | **Integrations**: dedicated tools for Gmail, Google Calendar, Docs, Drive, Tasks, Slack, and read-only Stripe through Composio. Other Composio apps are reachable through generic find-then-run tools, and Tavily provides web search | `harvie/integrations/` |
-| 🔑 | **Bring your own key**: Fernet-encrypted personal keys for Groq, Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek, xAI, Mistral, or a trusted OpenAI-compatible endpoint | `harvie/core/llm_keys.py`, `harvie/core/llm_providers.py` |
+| 🔑 | **Bring your own key**: Fernet-encrypted personal keys for Groq, Cloudflare Workers AI, Requesty, Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek, xAI, Mistral, or a trusted OpenAI-compatible endpoint | `harvie/core/llm_keys.py`, `harvie/core/llm_providers.py` |
 | 🔭 | **Observability**: every lane (chat, work, learning, heartbeat, briefing, cleanup) is a separately labeled LangSmith run | `harvie/core/tracing.py` |
 
 ---
@@ -75,7 +75,7 @@ This walkthrough takes you from a fresh clone to the full app on `http://localho
 | PostgreSQL | **16** (Homebrew steps below) | Any reachable PostgreSQL instance works through `DATABASE_URL` |
 | `openssl` | any | Generates the shared proxy secret |
 
-You also need API keys for **Groq** (the primary model) and **Clerk** (sign-in). For model failover, configure **Google Gemini** or another [supported fallback provider](#model-routing).
+You also need **Clerk** for sign-in. Configure **Cloudflare Workers AI**, **Groq**, and **Requesty** to use the full [default model routing](#model-routing).
 
 ### 1. Clone
 
@@ -112,13 +112,15 @@ Generate the shared secret that lets the Next.js proxy talk to the API:
 openssl rand -hex 32
 ```
 
-For a backend with the default Gemini fallback, set these values in `.env`:
+For the default backend routes, set these values in `.env`:
 
 ```dotenv
 DATABASE_URL=postgresql://localhost:5432/harvie
 HARVIE_API_PROXY_SECRET=<output of openssl rand -hex 32>
 GROQ_API_KEY=<your Groq key>
-GOOGLE_API_KEY=<your Gemini key>
+CLOUDFLARE_ACCOUNT_ID=<your Cloudflare account ID>
+CLOUDFLARE_API_TOKEN=<your Workers AI token>
+REQUESTY_API_KEY=<your Requesty inference key>
 ```
 
 The backend reads `.env` from the repository root (`harvie/core/config.py`, which passes `override=True` so file values win over stale shell exports). The frontend keys at the bottom of `.env.example` (`HARVIE_API_URL` and the Clerk keys) are not read by the backend. They go in `frontend/.env.local` in the next step. Every backend variable is listed in the [environment reference](#environment-variables).
@@ -219,14 +221,19 @@ Keep this key stable. A replacement key can't decrypt keys that were saved earli
 |---|:---:|---|---|
 | `DATABASE_URL` | ✅ | (none) | PostgreSQL URL, e.g. `postgresql://localhost:5432/harvie`. A `postgres://` URL from Render is normalized automatically |
 | `HARVIE_API_PROXY_SECRET` | ✅ | (none) | Shared secret checked on every request except `/health`. Generate it with `openssl rand -hex 32` |
-| `GROQ_API_KEY` | ✅ | (none) | Primary chat and quick-tier models. Get one at [console.groq.com/keys](https://console.groq.com/keys) |
-| `GOOGLE_API_KEY` | | (none) | Key for the default Gemini fallback. Get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
-| `GROQ_LLM_MODEL` | | `openai/gpt-oss-120b` | Deep-tier chat model |
-| `GROQ_QUICK_LLM_MODEL` | | `openai/gpt-oss-20b` | Quick-tier model for turns Jev marks `quick` |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | (none) | Account ID and scoped API token for the default chat, research, and work model |
+| `GROQ_API_KEY` | | (none) | Key for the quick model and the first fallback on the main route |
+| `REQUESTY_API_KEY` | | (none) | Inference key for the default final fallback. Review the [NVIDIA endpoint data policy](#model-routing) before sending user data |
+| `HARVIE_ALLOW_REQUESTY_NVIDIA_USER_DATA` | | `false` | Enables user traffic for Requesty's NVIDIA and managed Nemotron model IDs. Synthetic benchmarks and fixed connection probes run with this off |
+| `GOOGLE_API_KEY` | | (none) | Key for an optional Gemini route |
+| `GROQ_LLM_MODEL` | | `openai/gpt-oss-120b` | Model for a Groq deep primary or a personal Groq key on a deep turn |
+| `GROQ_QUICK_LLM_MODEL` | | `openai/gpt-oss-20b` | Model for Groq quick turns and the default first fallback |
 | `GOOGLE_LLM_MODEL` | | `gemini-3.5-flash` | Default Gemini model |
-| `HARVIE_FALLBACK_PROVIDER` | | `gemini` | Server fallback provider. Supported values are `gemini`, `openai`, `anthropic`, `openrouter`, `deepseek`, `xai`, and `mistral` |
-| `HARVIE_FALLBACK_API_KEY` | | (none) | Server key for the configured fallback. Gemini can use `GOOGLE_API_KEY` |
-| `HARVIE_FALLBACK_MODEL` | | (provider default) | Override the fallback model ID for the server key. Choose a model that supports tool calling |
+| `HARVIE_PRIMARY_PROVIDER`, `HARVIE_PRIMARY_MODEL` | | `cloudflare`, provider default | First provider and optional model override for chat, research, and work |
+| `HARVIE_QUICK_PROVIDER`, `HARVIE_QUICK_MODEL` | | `groq`, provider default | First provider and optional model override for quick tasks |
+| `HARVIE_DEEP_FALLBACK_PROVIDER`, `HARVIE_DEEP_FALLBACK_MODEL` | | `groq`, provider default | First fallback on the main route. Set the provider to `none` to skip this step |
+| `HARVIE_FALLBACK_PROVIDER`, `HARVIE_FALLBACK_MODEL` | | `requesty`, provider default | Final fallback and optional model override for both routes |
+| `HARVIE_FALLBACK_API_KEY` | | (none) | Override the server credential for the final fallback. Groq always uses `GROQ_API_KEY` |
 | `COMPOSIO_API_KEY` | | (none) | Gmail, Calendar, Docs, Drive, Tasks, Slack, Stripe, and other connected apps. Get one from the [Composio dashboard](https://platform.composio.dev) |
 | `COMPOSIO_USER_ID` | | (none) | Fallback identity for local CLI use only. Web requests use the Clerk user ID |
 | `COMPOSIO_CACHE_DIR` | | `data/composio-cache` | Writable cache for the SDK and the app directory |
@@ -303,7 +310,7 @@ flowchart LR
     subgraph EXT["External services"]
         direction TB
         clerk["Clerk<br/>auth"]
-        llms["Groq · Gemini<br/>+ BYOK providers"]
+        llms["Cloudflare · Groq · Requesty<br/>+ BYOK providers"]
         typesafe["TypeSafe AI<br/>Jev System One"]
         composio["Composio<br/>Gmail · Calendar · Docs · Drive<br/>Tasks · Slack · Stripe · more"]
         supermemory["Supermemory<br/>Tier 3 knowledge"]
@@ -341,7 +348,7 @@ Harvie/
 │   │   ├── jev.py                  # Jev gate: gate_turn(), select_sources(), keyword fallback
 │   │   ├── context.py              # Intent-led context assembly + attention items
 │   │   ├── prompts.py              # System prompt builder
-│   │   ├── llm.py                  # Groq deep/quick tiers, Gemini fallback, BYOK routing
+│   │   ├── llm.py                  # Main and quick routes, failover, and BYOK
 │   │   ├── llm_providers.py        # BYOK provider catalog + error classification
 │   │   ├── llm_keys.py             # Fernet-encrypted key storage
 │   │   ├── onboarding.py           # Scripted welcome flow (name → connections)
@@ -578,16 +585,19 @@ python -m harvie auth gmail      # also: calendar | docs | drive | tasks | slack
 
 ### Model routing
 
-| Tier | Default | When it's used |
+| Tier | Default order | When it's used |
 |---|---|---|
-| Deep | Groq `GROQ_LLM_MODEL` (`openai/gpt-oss-120b`) | Default for every turn and for learning |
-| Quick | Groq `GROQ_QUICK_LLM_MODEL` (`openai/gpt-oss-20b`) | When the gate marks the turn `model_tier = quick`. The keyword fallback does this for short chat or answer messages under 80 characters |
-| Fallback | Gemini `GOOGLE_LLM_MODEL` (`gemini-3.5-flash`) | On Groq quota, authentication, configuration, timeout, or service failures. The same fallback also handles CLI session summaries |
-| BYOK | The user's saved provider key | When a user has saved a key under **Settings → API Keys**. Errors from a personal key are reported to the user, and Harvie never silently switches credentials |
+| Main | Cloudflare GLM-4.7 Flash → Groq GPT-OSS 20B → Requesty Nemotron 3.5 Lightning (opt-in) | Normal conversation, research, complex work, learning, and CLI summaries |
+| Quick | Groq GPT-OSS 20B → Requesty Nemotron 3.5 Lightning (opt-in) | Simple greetings, classification, and other straightforward turns Jev marks quick |
+| BYOK | The user's saved provider key | A selected key overrides app routing. Existing automatic Groq keys keep their precedence. A personal key failure is reported to its owner |
 
-To replace Gemini, set `HARVIE_FALLBACK_PROVIDER` and `HARVIE_FALLBACK_API_KEY` on the backend, and optionally set `HARVIE_FALLBACK_MODEL`. A saved personal key for the configured fallback takes precedence over its server key in automatic routing.
+The Cloudflare model ID is `@cf/zai-org/glm-4.7-flash`. Cloudflare tokens entered in **Settings → API Keys** must be scoped to the backend's configured account. A saved fallback key takes precedence over that provider's server key in automatic routing. [Cloudflare model and tool support](https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/)
 
-Harvie retries rate-limited model calls up to twice per provider with a three-second total wait budget per provider. A `Retry-After` delay that exceeds the remaining budget triggers failover when available. Hard billing limits fail over immediately. Retries reuse the current model input, including tool results already gathered for the turn.
+Requesty’s default model ID pins the free NVIDIA-hosted `nvidia/nemotron-3.5-lightning-30b-a3b`. The catalog lists tool calling, free input and output tokens, and free-tier request limits. [Pinned endpoint](https://www.requesty.ai/models/nvidia/nemotron-3.5-lightning-30b-a3b), [Free model catalog](https://www.requesty.ai/free-models)
+
+Requesty lists 30 days of retention at NVIDIA and says NVIDIA may use the data for training. Requesty can also retain prompt and response content for up to 30 days when logging is enabled, and its free-plan terms permit certain uses of de-identified content from training-permitted models. Requesty’s logging and zero data retention settings govern its own processing. Harvie skips these Requesty endpoints for user traffic unless `HARVIE_ALLOW_REQUESTY_NVIDIA_USER_DATA=true`. Enable it only if those terms are acceptable for the data you send, or configure an endpoint with suitable data terms. [NVIDIA endpoint data policy](https://www.requesty.ai/models/nvidia/nemotron-3.5-lightning-30b-a3b), [Requesty privacy policy](https://www.requesty.ai/privacy)
+
+Harvie retries rate-limited model calls up to twice per provider with a three-second wait budget per provider. Hard billing limits and retry delays above the remaining budget trigger failover. Exhausted server providers are skipped across both routes for 15 seconds or their longer `Retry-After`, within each running process. Failover uses the current model input, including completed tool results.
 
 ---
 
@@ -641,6 +651,8 @@ PYTHON_DOTENV_DISABLED=1 DATABASE_URL=postgresql://localhost:5432/harvie_test \
 
 `PYTHON_DOTENV_DISABLED=1` keeps your development `.env` credentials and tracing settings out of the test process. The suite covers the Jev gate (fallback, parsing, and tool subsetting), the feed, pending-action, and task stores, API authentication and identity scoping, encrypted BYOK and provider error handling, preference-learning rules, the learning dedup guard, LLM fallback, and tracing labels.
 
+Run `python -m benchmarks.model_routing` for matched mock responses through the three provider adapters. Add `--live` to run the same synthetic conversations against configured model endpoints. Tools read local fixtures in either mode. Only the live run measures model quality, latency, and token usage.
+
 Frontend checks:
 
 ```bash
@@ -659,7 +671,8 @@ Harvie is set up to run the API on **Render** and the web app on **Vercel**.
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn harvie.api.main:app --host 0.0.0.0 --port $PORT`
 - `DATABASE_URL` is wired from the database, and `HARVIE_API_PROXY_SECRET` is generated for you.
-- Set `GROQ_API_KEY`, your [fallback settings](#model-routing), `SUPERMEMORY_API_KEY`, `COMPOSIO_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `HARVIE_ALLOWED_ORIGINS`, and the `LANGSMITH_*` values in the Render dashboard.
+- Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `GROQ_API_KEY`, and your [fallback settings](#model-routing) in the Render dashboard. Set `HARVIE_ENCRYPTION_KEY` to enable saved personal keys. For an existing service, add new credentials in the dashboard before deploying the model routes. [Render environment configuration](https://render.com/docs/configure-environment-variables)
+- Set `SUPERMEMORY_API_KEY`, `COMPOSIO_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `HARVIE_ALLOWED_ORIGINS`, and the `LANGSMITH_*` values for the integrations you use.
 
 **Frontend on Vercel.**
 

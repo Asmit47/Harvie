@@ -1,5 +1,6 @@
 """Provider catalog, model parameters and safe error mapping."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -25,6 +26,9 @@ FREE_USAGE_LIMIT_MESSAGE = (
     "Harvie’s free AI usage limit has been reached. "
     "Try again later or connect your own API key to continue."
 )
+REQUESTY_USER_DATA_DISABLED = (
+    "Harvie has disabled user data for Requesty’s NVIDIA models because NVIDIA may retain prompts and use them for training."
+)
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,8 @@ class Provider:
 PROVIDERS = {
     # The Groq SDK adds /openai/v1 to the endpoint path.
     "groq": Provider("Groq", base_url="https://api.groq.com"),
+    "cloudflare": Provider("Cloudflare Workers AI", "@cf/zai-org/glm-4.7-flash"),
+    "requesty": Provider("Requesty", "nvidia/nemotron-3.5-lightning-30b-a3b", "https://router.requesty.ai/v1"),
     "gemini": Provider("Google Gemini", base_url="https://generativelanguage.googleapis.com"),
     "openai": Provider("OpenAI", "gpt-4.1-mini", "https://api.openai.com/v1"),
     "anthropic": Provider("Anthropic", "claude-sonnet-4-6", "https://api.anthropic.com/v1"),
@@ -66,16 +72,47 @@ def custom_base_urls() -> list[str]:
 
 def configured_fallback_provider() -> str | None:
     provider = settings.HARVIE_FALLBACK_PROVIDER
-    # Only catalog endpoints may receive an app key. Custom URLs are for BYOK.
-    return provider if provider in PROVIDERS and provider not in ("groq", "custom") else None
+    return provider if provider in PROVIDERS and provider != "custom" else None
+
+
+def app_route(*, quick: bool = False) -> dict[str, str]:
+    """Ordered provider IDs and optional model overrides for a Jev tier."""
+    secondary = settings.HARVIE_DEEP_FALLBACK_PROVIDER
+    candidates = [(settings.HARVIE_QUICK_PROVIDER, settings.HARVIE_QUICK_MODEL)] if quick else [
+        (settings.HARVIE_PRIMARY_PROVIDER, settings.HARVIE_PRIMARY_MODEL),
+        (secondary, settings.HARVIE_DEEP_FALLBACK_MODEL or (
+            settings.GROQ_QUICK_LLM_MODEL if secondary == "groq" else ""
+        )),
+    ]
+    candidates.append((settings.HARVIE_FALLBACK_PROVIDER, settings.HARVIE_FALLBACK_MODEL))
+    route: dict[str, str] = {}
+    for provider, model in candidates:
+        if provider in PROVIDERS and provider != "custom" and not requesty_user_data_disabled(provider, model):
+            route.setdefault(provider, model)
+    return route
+
+
+def _provider_endpoint(provider: str) -> str:
+    if provider == "cloudflare":
+        account_id = settings.CLOUDFLARE_ACCOUNT_ID
+        if not re.fullmatch(r"[a-fA-F0-9]{32}", account_id):
+            return ""
+        return f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+    return PROVIDERS[provider].base_url
 
 
 def default_key(provider: str) -> str:
     if provider == "groq":
         return settings.GROQ_API_KEY
-    if provider == configured_fallback_provider():
-        return settings.HARVIE_FALLBACK_API_KEY or (settings.GOOGLE_API_KEY if provider == "gemini" else "")
-    return ""
+    if provider == "cloudflare" and not _provider_endpoint(provider):
+        return ""
+    if provider == configured_fallback_provider() and settings.HARVIE_FALLBACK_API_KEY:
+        return settings.HARVIE_FALLBACK_API_KEY
+    return {
+        "cloudflare": settings.CLOUDFLARE_API_TOKEN,
+        "requesty": settings.REQUESTY_API_KEY,
+        "gemini": settings.GOOGLE_API_KEY,
+    }.get(provider, "")
 
 
 def model_for(provider: str, *, quick: bool = False) -> str:
@@ -84,6 +121,14 @@ def model_for(provider: str, *, quick: bool = False) -> str:
     if provider == "gemini":
         return settings.GOOGLE_LLM_MODEL
     return PROVIDERS[provider].model
+
+
+def requesty_user_data_disabled(provider: str, model: str = "") -> bool:
+    if provider != "requesty" or settings.HARVIE_ALLOW_REQUESTY_NVIDIA_USER_DATA:
+        return False
+    # Managed Nemotron IDs can also route to NVIDIA. A different pinned host
+    # remains configurable under that host's own data terms.
+    return (model or model_for(provider)).strip().lower().startswith(("nvidia/", "nemotron-"))
 
 
 class ProviderKeyError(Exception):
@@ -105,8 +150,9 @@ class ProviderKeyError(Exception):
 class AppModelError(Exception):
     """A model failure with only Harvie-controlled text and status."""
 
-    def __init__(self, status: FailureStatus | Literal["free_usage_limit"]):
+    def __init__(self, status: FailureStatus | Literal["free_usage_limit"], *, retry_after: float | None = None):
         self.status = status
+        self.retry_after = retry_after
         super().__init__({
             "free_usage_limit": FREE_USAGE_LIMIT_MESSAGE,
             "invalid_key": "Harvie’s model provider rejected its API key.",
@@ -157,7 +203,7 @@ def _model_failure(exc: BaseException) -> ModelFailure | None:
         if isinstance(body, dict):
             code = body.get("code") or body.get("type") or code
     if status == 402 or code in ("insufficient_quota", "billing_hard_limit_reached"):
-        return ModelFailure("quota_exceeded")
+        return ModelFailure("quota_exceeded", retry_after=_retry_after(response))
     if status == 429 or reason == "RESOURCE_EXHAUSTED" or code == "rate_limit_exceeded":
         return ModelFailure("quota_exceeded", retryable=True, retry_after=_retry_after(response))
     if status in (401, 403) or reason in ("UNAUTHENTICATED", "PERMISSION_DENIED") or code in (
@@ -203,15 +249,13 @@ def classify_provider_error(exc: Exception) -> ProbeStatus:
     return status if status in ("invalid_key", "quota_exceeded") else "error"
 
 
-def build_app_model(provider: str | None, *, quick: bool = False) -> BaseChatModel:
-    if provider is None or not (key := default_key(provider)):
+def build_app_model(provider: str, *, quick: bool = False, model: str = "", synthetic: bool = False) -> BaseChatModel:
+    if not (key := default_key(provider)):
         raise AppModelError("configuration")
-    model = model_for(provider, quick=quick)
-    if provider != "groq":
-        model = settings.HARVIE_FALLBACK_MODEL or model
-    if not model:
+    model = model or model_for(provider, quick=quick)
+    if not model or (not synthetic and requesty_user_data_disabled(provider, model)):
         raise AppModelError("configuration")
-    return _build_model(provider, key, model, PROVIDERS[provider].base_url, 25, 2048 if quick else 4096)
+    return _build_model(provider, key, model, _provider_endpoint(provider), 25, 2048 if quick else 4096)
 
 
 def build_personal_model(
@@ -224,11 +268,15 @@ def build_personal_model(
     base_url: str | None = None,
 ) -> BaseChatModel:
     model = model_for(provider, quick=quick) if model is None else model
+    if not probe and requesty_user_data_disabled(provider, model):
+        raise ProviderKeyError(provider, "error", detail=REQUESTY_USER_DATA_DISABLED)
     token_limit = 32 if probe else 2048 if quick else 4096
     timeout = 5 if probe else 30
     if provider == "custom" and base_url not in custom_base_urls():
         raise ProviderKeyError(provider, "error", detail="This custom provider endpoint is no longer allowed.")
-    endpoint = base_url or PROVIDERS[provider].base_url
+    endpoint = base_url or _provider_endpoint(provider)
+    if not endpoint:
+        raise ProviderKeyError(provider, "error", detail="Harvie needs a Cloudflare account ID to use this API token.")
     return _build_model(provider, key, model, endpoint, timeout, token_limit)
 
 
@@ -250,10 +298,14 @@ def _build_model(provider: str, key: str, model: str, endpoint: str, timeout: in
             base_url=endpoint, timeout=timeout, max_retries=0, cache=False,
             http_client=sync_http, http_async_client=async_http,
         )
+    uses_completion_limit = provider in ("openai", "cloudflare")
+    extra_body = {"store": False} if provider == "cloudflare" else None
+    if not uses_completion_limit:
+        extra_body = {"max_tokens": token_limit}
     return ChatOpenAI(
         model=model, api_key=secret, base_url=endpoint, openai_proxy=None,
         timeout=timeout, max_retries=0, cache=False, use_responses_api=False,
         http_client=sync_http, http_async_client=async_http,
-        max_completion_tokens=token_limit if provider == "openai" else None,
-        extra_body=None if provider == "openai" else {"max_tokens": token_limit},
+        max_completion_tokens=token_limit if uses_completion_limit else None,
+        extra_body=extra_body,
     )

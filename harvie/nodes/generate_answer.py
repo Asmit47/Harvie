@@ -119,6 +119,8 @@ def generate_answer(state: HarvieState, config: RunnableConfig) -> HarvieState:
     tools = turn_tools(state)
     decision = state.get("jev_decision") or {}
     tier = decision.get("model_tier", "deep")
+    if decision.get("turn_kind") == "work" or decision.get("mode") == "research":
+        tier = "deep"
     try:
         messages, size = _request(state, tools)
     except ContextLimitError:

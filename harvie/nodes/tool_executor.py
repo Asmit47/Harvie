@@ -16,7 +16,7 @@ def _key(call):
     return (call["name"], json.dumps(call["args"], sort_keys=True))
 
 
-def _prior_results(messages):
+def _prior_results(messages, completed_actions):
     calls, cache = {}, {}
     for msg in messages:
         for call in getattr(msg, "tool_calls", []):
@@ -27,13 +27,16 @@ def _prior_results(messages):
             key = calls[msg.tool_call_id]
             if is_read_tool(key[0]):
                 cache[key] = msg.content
+            else:
+                completed_actions.setdefault(json.dumps(key), msg.content)
     return cache
 
 
 def tool_executor(state: HarvieState, config: RunnableConfig) -> HarvieState:
     messages = list(state["messages"])
     selected = {t.name: t for t in turn_tools(state)}
-    cache = _prior_results(messages[:-1])
+    completed_actions = dict(state.get("completed_tool_actions", {}))
+    cache = _prior_results(messages[:-1], completed_actions)
     used = state.get("tool_calls_used", 0)
     failures = list(state.get("tool_failures", []))
     approvals = list(state.get("approvals", []))
@@ -48,6 +51,7 @@ def tool_executor(state: HarvieState, config: RunnableConfig) -> HarvieState:
         for call in messages[-1].tool_calls:
             name = call["name"]
             key = _key(call)
+            action_key = json.dumps(key) if not is_read_tool(name) else None
             used += 1
             failed = True
             if name not in selected or used > settings.TOOL_CALL_LIMIT:
@@ -55,6 +59,9 @@ def tool_executor(state: HarvieState, config: RunnableConfig) -> HarvieState:
             elif key in cache:
                 hits += 1
                 content, failed = cache[key], False
+            elif action_key in completed_actions:
+                hits += 1
+                content, failed = completed_actions[action_key], False
             else:
                 try:
                     raw = selected[name].invoke(call["args"], config=config)
@@ -74,8 +81,10 @@ def tool_executor(state: HarvieState, config: RunnableConfig) -> HarvieState:
                     content, ref = bounded_result(raw, config)
                     if ref:
                         refs.append(f"{ref} ({name})")
-                    if not is_read_tool(name):
+                    if action_key is not None:
                         cache.clear()
+                        if not failed:
+                            completed_actions[action_key] = content
                     elif not failed:
                         cache[key] = content
                 except Exception as exc:
@@ -89,4 +98,5 @@ def tool_executor(state: HarvieState, config: RunnableConfig) -> HarvieState:
         proposal_scope.reset(token)
     annotate_current_run(tool_calls_used=used, reused_results=hits)
     return {**state, "messages": messages, "tool_calls_used": used, "tool_failures": failures,
-            "result_refs": refs[-4:], "approvals": approvals, "tool_results": connection_errors[-4:]}
+            "completed_tool_actions": completed_actions, "result_refs": refs[-4:],
+            "approvals": approvals, "tool_results": connection_errors[-4:]}
